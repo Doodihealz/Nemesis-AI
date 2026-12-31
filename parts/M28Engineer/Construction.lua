@@ -532,9 +532,20 @@ do
             and lead:CanBuild('uaa0310') and not M28UnitInfo.IsUnitRestricted('uaa0310',owner:GetArmyIndex())
         if czar then
             local before = table.getn(available[3])
+            -- The allocator's last-size hint describes the core only. Let
+            -- this request reach the nearby pad search when it is due.
+            local sizes = tiLastBuildingSizeFromActionForTeam[team]
+            local hint = sizes[refActionBuildAirExperimental]
+            if hint and now >= (state.NemesisNextCzarPad or 0)
+                and (data[M28Map.subrefBuildLocationSegmentCountBySize][hint] or 0) == 0 then
+                sizes[refActionBuildAirExperimental] = nil
+            end
             czarZone = state
             request(refActionBuildAirExperimental,720)
             czarZone = nil
+            if hint and not sizes[refActionBuildAirExperimental] then
+                sizes[refActionBuildAirExperimental] = hint
+            end
             -- A large pad remains vulnerable until the engineer arrives.
             -- Avoid starting a second mobile project over the reservation.
             if table.getn(available[3]) < before then state.NemesisCzarUntil = now+25 end

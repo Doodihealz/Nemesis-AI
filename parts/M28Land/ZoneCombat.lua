@@ -2270,13 +2270,18 @@ local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, i
                     if bDebugMessages == true then LOG(sFunctionRef..': Normal scenario 1 criteria satisfied, iFriendlyBestMobileDFRange='..(iFriendlyBestMobileDFRange or 'nil')..'; iEnemyBestDFRange='..(iEnemyBestDFRange or 'nil')..'; iFirebaseThreatAdjust='..(iFirebaseThreatAdjust or 'nil')..'; subrefiNearbyEnemyLongRangeDFThreat='..(tLZTeamData[M28Map.subrefiNearbyEnemyLongRangeDFThreat] or 0)..'; iFriendlyBestMobileIndirectRange='..(iFriendlyBestMobileIndirectRange or 'nil')..'; iEnemyBestStructureDFRange='..(iEnemyBestStructureDFRange or 'nil')..'; subrefLZThreatAllyMobileIndirectTotal='..(tLZTeamData[M28Map.subrefLZThreatAllyMobileIndirectTotal] or 'nil')) end
                 elseif iFirebaseThreatAdjust == 0 and (iFriendlyBestMobileDFRange or 0) >= math.max(10, (iEnemyBestDFRange or 0) - 3) then
                     --NOTE: THis isnt the main 'if we outrange closest enemy' logic (which is further on below)
-                    local iBestEnemyLRThreatCombatRange = 0
-                    if M28Utilities.IsTableEmpty(tLZTeamData[M28Map.subrefiNearbyEnemyLongRangeDFThreat]) == false then
-                        for iUnit, oUnit in tLZTeamData[M28Map.subrefiNearbyEnemyLongRangeDFThreat] do
-                            if oUnit[M28UnitInfo.refiCombatRange] and oUnit[M28UnitInfo.refiCombatRange] > iBestEnemyLRThreatCombatRange then iBestEnemyLRThreatCombatRange = oUnit[M28UnitInfo.refiCombatRange] end
+                    -- The numeric threat score cannot tell us which guns outrange us.
+                    local outranged = false
+                    local threats = tLZTeamData[M28Map.subrefoNearbyEnemyLongRangeDFThreats]
+                    if threats then
+                        for _, enemy in threats do
+                            if (enemy[M28UnitInfo.refiCombatRange] or 0) > iFriendlyBestMobileDFRange then
+                                outranged = true
+                                break
+                            end
                         end
                     end
-                    if iFriendlyBestMobileDFRange < iBestEnemyLRThreatCombatRange then
+                    if outranged then
                         if bDebugMessages == true then LOG(sFunctionRef..': We dont match or beat nearest enemy DF range') end
                         --If we significantly outrange the closest enemy unit then should try and kill it
                     elseif  iFriendlyBestMobileDFRange > (oNearestEnemyToFriendlyBase[M28UnitInfo.refiDFRange] or 0) + 5 and iFriendlyBestMobileDFRange >= iEnemyBestDFRange then --e.g. gattling bots vs hoplites

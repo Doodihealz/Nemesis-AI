@@ -41,8 +41,12 @@ do
             brain.NemesisLaunchSites = memory
             local id = u:GetEntityId()
             local army = u:GetArmy()
-            if not memory[id] then
+            local site = memory[id]
+            local weight = c.EXPERIMENTAL and 2 or 1
+            if not site or site.army ~= army or site.weight ~= weight or now >= site.expires then
                 brain.NemesisSMDPlan=nil
+                site = {army=army,weight=weight}
+                memory[id] = site
                 if c.STRUCTURE then
                     local last = brain.NemesisSiloContact
                     if last and now-last.when<=60 and army~=last.army and IsAlly(army,last.army) then
@@ -51,8 +55,8 @@ do
                     brain.NemesisSiloContact={army=army,when=now}
                 end
             end
-            memory[id] = {blip=u:GetBlip(brain:GetArmyIndex()), army=army,
-                expires=now+(c.STRUCTURE and 600 or 90), weight=c.EXPERIMENTAL and 2 or 1}
+            site.blip = u:GetBlip(brain:GetArmyIndex())
+            site.expires = now+(c.STRUCTURE and 600 or 90)
         end
         if c.STRUCTURE then intel.Observe(brain,u,now) end
     end
@@ -76,10 +80,6 @@ do
     end
 
     local maxMain = 14  -- two silos per opponent in a 1v7
-    local function byID(a,b)
-        return a:GetEntityId() < b:GetEntityId()
-    end
-
     local function near(a,b,radius)
         return VDist2Sq(a[1],a[3],b[1],b[3]) <= radius*radius
     end
@@ -89,18 +89,24 @@ do
     -- may fire existing stock but have no standing ammunition order.
     local function allocate(p,b)
         local main,remote = {},{}
+        -- Read each engine ID once. Foundations reserve space, but should
+        -- never consume an ammunition slot ahead of a working launcher.
+        local ids,complete = {},{}
+        local function productionOrder(a,b)
+            if complete[a] ~= complete[b] then return complete[a] end
+            return ids[a] < ids[b]
+        end
         p.sites = {}
         for _,u in b:GetListOfUnits(M28UnitInfo.refCategorySMD,false,true) do
             if M28UnitInfo.IsUnitValid(u) then
                 local pos = u:GetPosition()
+                ids[u],complete[u] = u:GetEntityId(),u:GetFractionComplete() >= 1
                 table.insert(p.sites,pos)
                 if near(pos,p.home,68) then
                     table.insert(main,u)
-                    if u:GetFractionComplete() >= 1 then
+                    if complete[u] then
                         p.complete = p.complete+1
                         p.ready = p.ready+M28UnitInfo.GetMissileCount(u)
-                    else
-                        p.finish = u
                     end
                 else
                     table.insert(remote,u)
@@ -109,19 +115,20 @@ do
         end
         p.built,p.outposts = table.getn(main),table.getn(remote)
         p.stock = math.max(p.stock,math.min(p.standby,p.built))
-        table.sort(main,byID)
+        table.sort(main,productionOrder)
+        if p.complete < p.count then p.finish = main[p.complete+1] end
         local active = math.min(p.built,math.max(p.standby,p.count,p.threat),maxMain)
         p.stock = math.max(active,p.stock)
         for i,u in main do
             local q = i<=active and math.floor((p.stock+active-i)/active) or 0
-            p.quota[u:GetEntityId()] = math.min(7,q)
-            if q>0 and u:GetFractionComplete()>=1 and not u:IsPaused()
+            p.quota[ids[u]] = math.min(7,q)
+            if q>0 and complete[u] and not u:IsPaused()
                 and M28UnitInfo.GetMissileCount(u)==0
                 and (not p.behind or u:GetWorkProgress()<p.behind:GetWorkProgress()) then
                 p.behind=u
             end
         end
-        table.sort(remote,byID)
+        table.sort(remote,productionOrder)
         local cells = {}
         for _,u in remote do
             local pos = u:GetPosition()
@@ -130,13 +137,13 @@ do
                 if near(site,pos,60) then covered=true break end
             end
             if not covered then table.insert(cells,pos) end
-            p.quota[u:GetEntityId()] = covered and 0 or (p.threat>=2 and 2 or 1)
+            p.quota[ids[u]] = covered and 0 or (p.threat>=2 and 2 or 1)
         end
         if p.built>active or p.outposts>table.getn(cells) then
             p.excess = {}
             for _,units in {main,remote} do
                 for _,u in units do
-                    if p.quota[u:GetEntityId()]==0 then table.insert(p.excess,u) end
+                    if p.quota[ids[u]]==0 then table.insert(p.excess,u) end
                 end
             end
         end

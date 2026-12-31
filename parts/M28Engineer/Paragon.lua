@@ -30,12 +30,15 @@ do
         return member
     end
 
-    local function reservedSites(team, builder, retry)
+    local function reservedSites(team, builder, retry, firstOnly)
         local sites = {}
         for _, ally in team[M28Team.subreftoFriendlyActiveM28Brains] do
             if not ally.M28IsDefeated and not ally.NemesisRetired then
                 for _, structure in ally:GetListOfUnits(categories.xab1401, false, false) do
-                    if M28UnitInfo.IsUnitValid(structure) then table.insert(sites,structure:GetPosition()) end
+                    if M28UnitInfo.IsUnitValid(structure) then
+                        table.insert(sites,structure:GetPosition())
+                        if firstOnly then return sites end
+                    end
                 end
                 for _, worker in ally:GetListOfUnits(categories.ENGINEER, false, true) do
                     for _, order in worker[reftQueuedBuildings] or {} do
@@ -43,6 +46,7 @@ do
                         if order[subrefBuildingID] == 'xab1401' and pos and M28UnitInfo.IsUnitValid(worker)
                             and not (retry and worker == builder and pos[1] == retry[1] and pos[3] == retry[3]) then
                             table.insert(sites,pos)
+                            if firstOnly then return sites end
                         end
                     end
                 end
@@ -127,7 +131,7 @@ do
         if freePower<5500
             or not M28Utilities.IsTableEmpty(economy[M28Team.subreftTeamEngineersBuildingExperimentals])
             or M28Conditions.HaveActiveGameEnderTemplateLogic(state) then return end
-        if reservedSites(economy,lead)[1] then return end
+        if reservedSites(economy,lead,nil,true)[1] then return end
         return bp
     end
 
@@ -177,9 +181,16 @@ do
         end
         if not options[1] then return end
         local pad = GetBestBuildLocationForTarget(unit,'uaa0310',origin,options,limit,true,false,true)
-        if pad and brain:CanBuildStructureAt('uaa0310',pad) and unit:CanPathTo(pad)
-            and not M28Conditions.IsTargetNearActiveNukeTarget(pad,team,65)
-            and not NemesisBuilderExposed(brain,pad,48,16,3) then return pad end
+        if not pad or not brain:CanBuildStructureAt('uaa0310',pad)
+            or M28Conditions.IsTargetNearActiveNukeTarget(pad,team,65)
+            or NemesisBuilderExposed(brain,pad,48,16,3) then return end
+        if unit:CanPathTo(pad) then return pad end
+        -- A builder only needs to reach construction range. Pass no skirt
+        -- bonus and stay one unit inside the engineer's own build radius.
+        local approach = GetLocationToMoveForConstruction(unit,pad,nil,-1,false)
+        if approach and unit:CanPathTo(approach)
+            and not M28Conditions.IsTargetNearActiveNukeTarget(approach,team,65)
+            and not NemesisBuilderExposed(brain,approach,48,16,3) then return pad end
     end
 
     local locate = GetBlueprintAndLocationToBuild

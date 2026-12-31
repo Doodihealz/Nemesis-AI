@@ -196,7 +196,7 @@ function GetNovaxTarget(aiBrain, oNovax)
             elseif bIncreaseMAAWeighting and EntityCategoryContains(M28UnitInfo.refCategoryGroundAA, oUnit.UnitId) then
                 return 1.5
             elseif EntityCategoryContains(M28UnitInfo.refCategoryFatboy, oUnit.UnitId) then
-                if oUnit.MyShield.GetHealth and oUnit.MyShield:GetHealth() <= 3000 and oUnit:GetFractionComplete() >= 0.5 then
+                if oUnit.MyShield and oUnit.MyShield.GetHealth and oUnit.MyShield:GetHealth() <= 3000 and oUnit:GetFractionComplete() >= 0.5 then
                     return 1.5
                 else return 1.25
                 end
@@ -235,7 +235,7 @@ function GetNovaxTarget(aiBrain, oNovax)
                         end
                     end
                     if oUnitBP.Defense.Shield and M28UnitInfo.IsUnitShieldEnabled(oUnit) then
-                        if oUnit.MyShield.GetHealth and oUnit.MyShield:GetHealth() > 0 then
+                        if oUnit.MyShield and oUnit.MyShield.GetHealth and oUnit.MyShield:GetHealth() > 0 then
                             iCurDPSMod = oUnitBP.Defense.Shield.ShieldRegenRate
                             if not (iCurDPSMod) then
                                 if EntityCategoryContains(categories.COMMAND + categories.SUBCOMMANDER, oUnit.UnitId) then
@@ -364,19 +364,24 @@ function GetNovaxTarget(aiBrain, oNovax)
         local oNearestRecentlyFailedShield
         local iNearestRecentlyFailedShieldDist = 100000
         if (not(oTarget) or not(EntityCategoryContains(M28UnitInfo.refCategoryFixedShield + categories.COMMAND + M28UnitInfo.refCategoryGameEnder + M28UnitInfo.refCategoryFixedT3Arti, oTarget.UnitId))) then
-            local tiUnitsToRemove = {}
             local iCurDist
             local bAdjustValueForDistance = false
             local bAssignedPriorityShield = false
 
-            function ConsiderTableOfPriorityUnits(tTableOfUnits, iPriorityShieldSearchDist)
-                for iUnit, oUnit in tTableOfUnits do
-                    if bDebugMessages == true then LOG(sFunctionRef..': Considering priority unit '..oUnit.UnitId..M28UnitInfo.GetUnitLifetimeCount(oUnit)..'; Health of shield='..oUnit.MyShield:GetHealth()..'; Dist to novax='..M28Utilities.GetDistanceBetweenPositions(oUnit:GetPosition(), oNovax:GetPosition())..'; Do shields cover this shield='..tostring((DoShieldsCoverUnit(oUnit, oUnit)))..'; iBestTargetValue='..iBestTargetValue) end
-                    if not Known(oUnit) then
-                        -- Keep unseen shield reports without reading their live state.
-                    elseif oUnit.MyShield.GetHealth and oUnit.MyShield:GetHealth() >= 3000 then
-                        table.insert(tiUnitsToRemove, iUnit)
-                    elseif oUnit:GetFractionComplete() == 1 then
+            -- Compact each report list independently in its original order.
+            -- Keep unseen reports without reading the unit's live shield.
+            local function ConsiderTableOfPriorityUnits(tTableOfUnits, iPriorityShieldSearchDist)
+                local kept, count = 0, table.getn(tTableOfUnits)
+                for iUnit = 1, count do
+                    local oUnit = tTableOfUnits[iUnit]
+                    local known = Known(oUnit)
+                    local shield = known and oUnit.MyShield
+                    local charged = shield and shield.GetHealth and shield:GetHealth() >= 3000
+                    if not charged then
+                        kept = kept + 1
+                        if kept ~= iUnit then tTableOfUnits[kept] = oUnit end
+                    end
+                    if known and not charged and oUnit:GetFractionComplete() == 1 then
                         --Is the unit outside of the search range from above, but still close enoguh that we want to consider?
                         iCurDist = M28Utilities.GetDistanceBetweenPositions(oUnit:GetPosition(), oNovax:GetPosition())
                         if iCurDist < iNearestRecentlyFailedShieldDist then--and oUnit.MyShield:GetHealth() == 1 then
@@ -402,14 +407,9 @@ function GetNovaxTarget(aiBrain, oNovax)
                                 end
                             end
                         end
-                        -- iMediumSearchRange
                     end
                 end
-                if M28Utilities.IsTableEmpty(tiUnitsToRemove) == false then
-                    for iCurEntry = table.getn(tiUnitsToRemove), 1, -1 do
-                        table.remove(tTableOfUnits, iCurEntry)
-                    end
-                end
+                for i = kept + 1, count do tTableOfUnits[i] = nil end
             end
             if M28Conditions.IsTableOfUnitsStillValid(M28Team.tTeamData[iTeam][M28Team.reftEnemyShieldsFailedToArti]) then
                 ConsiderTableOfPriorityUnits(M28Team.tTeamData[iTeam][M28Team.reftEnemyShieldsFailedToArti], math.max(iMediumSearchRange * 2, 150))

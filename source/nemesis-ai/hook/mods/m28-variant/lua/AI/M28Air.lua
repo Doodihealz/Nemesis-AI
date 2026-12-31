@@ -281,18 +281,29 @@ do
         return state and not state[M28Map.subrefbDangerousEnemiesInThisLZ]
             and (state[M28Map.refiEnemyAirToGroundThreat] or 0)==0
     end
-    local function ReconSafe(unit,team,sub,point)
+    -- Destination safety is shared by the candidates for this one
+    -- assignment. Flights already en route still recheck AA every pass.
+    local function reconDestination(team,point,now)
         if not M28Conditions.IsLocationInPlayableArea(point)
             or M28Conditions.IsTargetNearActiveNukeTarget(point,team,65) then return end
         local area,state=M28Map.GetLandOrWaterZoneData(point,true,team)
+        if not area or not state then return end
+        local seen=state[M28Map.refiTimeLastHadVisual]
+        if (now and seen and now-seen<45) or (state[M28Map.refiRecentlyFailedScoutAttempts] or 0)>=2
+            or (state[M28Map.refiEnemyAirAAThreat] or 0)>0 or IsThereAAInZone(state,false,0,0) then return end
         local p,z=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(point)
-        local origin=unit:GetPosition()
+        if p and p>=0 and z and z>0 then return p,z end
+    end
+    local function reconRoute(team,sub,origin,from,cell,p,z)
+        return from and from>=0 and cell and cell>0
+            and not DoesEnemyHaveAAThreatAlongPath(team,from,cell,p,z,false,0,1,false,sub,false,nil,origin)
+    end
+    local function continueRecon(team,sub,origin,point)
+        if M28Utilities.GetDistanceBetweenPositions(origin,point)<=20 then return false end
+        local p,z=reconDestination(team,point)
+        if not p then return false end
         local from,cell=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(origin)
-        if not area or not state or not p or p<0 or not z or z<=0 or not from or from<0 or not cell or cell<=0
-            or (state[M28Map.refiRecentlyFailedScoutAttempts] or 0)>=2
-            or (state[M28Map.refiEnemyAirAAThreat] or 0)>0 or IsThereAAInZone(state,false,0,0)
-            or DoesEnemyHaveAAThreatAlongPath(team,from,cell,p,z,false,0,1,false,sub,false,nil,origin) then return end
-        return p,z,state
+        return reconRoute(team,sub,origin,from,cell,p,z)
     end
     local function ReconReady(unit,brain)
         if not M28UnitInfo.IsUnitValid(unit) then return false end
@@ -301,6 +312,28 @@ do
             and (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
             and not unit[M28UnitInfo.refbSpecialMicroActive] and not unit:IsUnitState('Attached')
             and M28UnitInfo.GetUnitHealthPercent(unit)>=0.85 and (fuel<0 or fuel>=0.65)
+    end
+    local function nearestScout(free,brain,team,sub,point,plateau,zone)
+        local choice,dist
+        -- With detailed checks disabled, AA depends only on the two zones.
+        -- Reuse the last origin only while choosing a scout for this target.
+        local lastFrom,lastCell,safe
+        for i,unit in free do
+            if ReconReady(unit,brain) then
+                local origin=unit:GetPosition()
+                local d=M28Utilities.GetDistanceBetweenPositions(origin,point)
+                -- Preserve the first safe scout on ties.
+                if not dist or d<dist then
+                    local from,cell=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(origin)
+                    if from~=lastFrom or cell~=lastCell then
+                        safe=reconRoute(team,sub,origin,from,cell,plateau,zone)
+                        lastFrom,lastCell=from,cell
+                    end
+                    if safe then choice,dist=i,d end
+                end
+            end
+        end
+        return choice
     end
     GetAvailableLowFuelAndInUseAirUnits=function(team,sub,category,torps,snipe)
         local free,low,busy,special=available(team,sub,category,torps,snipe)
@@ -319,8 +352,7 @@ do
                 if brain==trip.owner and now<trip.expires and ReconReady(unit,brain) and ReconOwner(brain,team,data,now)
                     and order and order[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueMove and point
                     and point[1]==trip.point[1] and point[3]==trip.point[3]
-                    and M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(),trip.point)>20
-                    and ReconSafe(unit,team,sub,trip.point) then
+                    and continueRecon(team,sub,unit:GetPosition(),trip.point) then
                     table.insert(busy,table.remove(free,i))
                 else unit.NemesisReconTrip=nil end
             end
@@ -334,16 +366,8 @@ do
                 local targets=Intel.ReconTargets(brain,M28Map.PlayerStartPoints,now)
                 local burst=many and free[6] and 2 or 1
                 for _,target in targets do
-                    local choice,plateau,zone,dist
-                    for i,unit in free do
-                        if ReconReady(unit,brain) then
-                            local p,z,state=ReconSafe(unit,team,sub,target.point)
-                            local d=M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(),target.point)
-                            if p and (not state[M28Map.refiTimeLastHadVisual] or now-state[M28Map.refiTimeLastHadVisual]>=45) and (not dist or d<dist) then
-                                choice,plateau,zone,dist=i,p,z,d
-                            end
-                        end
-                    end
+                    local plateau,zone=reconDestination(team,target.point,now)
+                    local choice=plateau and nearestScout(free,brain,team,sub,target.point,plateau,zone)
                     if choice then
                         local unit=free[choice]
                         M28Orders.IssueTrackedMove(unit,target.point,10,false,'NemRecon',false)

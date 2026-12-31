@@ -87,6 +87,51 @@ print('Passed Paragon spacing, origin bounds, template restoration, queues and d
 """
 execute(setup,source[sites:cap],cases)
 
+# An approach inside build range still requires a path and local safety.
+approach = """
+local now=100
+function GetGameTimeSeconds()return now end
+M28Economy=refs()
+b.refbBuiltParagon=true
+refActionBuildAirExperimental='air'
+state.subrefLZbCoreBase=true
+local intel={}
+local area={subrefLZTeamData={intel}}
+M28Map.tAllPlateaus={{subrefPlateauLandZones={area}}}
+local core={subrefLZAdjacentLandZones={1}}
+local spot=pos(48)
+function GetBlueprintAndLocationToBuild()return 'uaa0310',nil end
+function GetPotentialBuildLocationsNearLocation()return {spot} end
+local route=pos(38)
+function GetLocationToMoveForConstruction(worker,p,id,offset)
+    assert(worker==u and p==spot and not id and offset==-1)
+    return route
+end
+local path=true
+function u:CanPathTo(p)return p==route and path end
+local exposed,nuke
+function NemesisBuilderExposed(_,p)return p==exposed end
+function M28Conditions.IsTargetNearActiveNukeTarget(p)return p==nuke end
+"""
+paths = """
+local function attempt()
+    now=now+10
+    local id,p=GetBlueprintAndLocationToBuild(b,u,'air',nil,100,nil,nil,nil,nil,nil,nil,core,state)
+    assert(id=='uaa0310')
+    return p
+end
+assert(attempt()==spot)
+path=false assert(not attempt())
+path=true exposed=route assert(not attempt())
+exposed=nil nuke=spot assert(not attempt())
+nuke=route assert(not attempt())
+nuke=nil intel.subrefbEnemiesInThisOrAdjacentLZ=true assert(not attempt())
+intel.subrefbEnemiesInThisOrAdjacentLZ=false route=nil assert(not attempt())
+print('Passed Czar construction range, path, danger and blast guards')
+"""
+execute(setup+approach,source[sites:cap],paths)
+
+
 # These two guards cover failures seen during the post-Paragon surge.
 watch = source[source.index('-- Rapid reassignment can leave'):sites]
 execute(setup+"""
@@ -196,7 +241,10 @@ workers[2]={GetAIBrain=function() return {} end,M28Active=true}
 assert(not request())
 workers[2]=nil
 u.queue={{1,'xab1401',pos(99)}}
+local unexpected=setmetatable({},{__index=function()error('scanned past first reserved Paragon')end})
+workers[2]={GetAIBrain=u.GetAIBrain,M28Active=true,CanBuild=u.CanBuild,queue={unexpected}}
 assert(not request())
+workers[2]=nil
 u.queue=nil
 local site={fraction=0.3,GetPosition=function()return pos(10)end}
 function site:GetFractionComplete() return self.fraction end
@@ -234,25 +282,35 @@ b.NemesisNextSiege=9999
 function b:GetArmyIndex()return 1 end
 function u:CanBuild(id)return id=='uaa0310' end
 refActionBuildAirExperimental='air'
+tiLastBuildingSizeFromActionForTeam={{air=24,land=16}}
+local segments={[24]=1}
 refActionBuildLandExperimental='land'
 refActionBuildGameEnder='ender'
 function GetCategoryToBuildOrAssistFromAction()return 'ordinary' end
 local function assign(action,tech,bp,target,skip,add,priority,data,zone)
     local category,faction=GetCategoryToBuildOrAssistFromAction(action,tech,b,nil,data,zone)
     assert(GetCategoryToBuildOrAssistFromAction(action,tech,b,nil,data,{})=='ordinary')
-    table.insert(requests,{category,faction,bp})
+    local sizes=tiLastBuildingSizeFromActionForTeam[1]
+    table.insert(requests,{category,faction,bp,sizes.air})
+    assert(sizes.land==16)
 end
 """
 checks = """
 local function run()
     now=now+3
     requests={}
-    ParagonSurge(b,1,{},state,1,1,1,{[3]={u}},{})
+    ParagonSurge(b,1,{subrefBuildLocationSegmentCountBySize=segments},state,1,1,1,{[3]={u}},{})
+    assert(tiLastBuildingSizeFromActionForTeam[1].air==24,'lost size hint')
     assert(GetCategoryToBuildOrAssistFromAction('air',3,b,nil,{},state)=='ordinary')
     return requests[1] and requests[1][1]
 end
 assert(run()=='uaa0310' and requests[1][2]==2 and requests[1][3]>240)
-assert(requests[2][1]=='ordinary')
+assert(requests[2][1]=='ordinary' and requests[1][4]==24)
+segments[24]=0
+assert(run()=='uaa0310' and not requests[1][4] and requests[2][4]==24,'no nearby pad search')
+state.NemesisNextCzarPad=now+10
+assert(run()=='uaa0310' and requests[1][4]==24,'pad search cooldown bypassed')
+segments[24]=1
 b.path=false
 assert(run()=='uaa0310' and not requests[2])
 restricted=true

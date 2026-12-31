@@ -47,8 +47,9 @@ function GETemplateConsiderDefences(a,b,c,d,e,t)
 end
 function GetBPToAssignToSMD()return 67,true end
 function ConsiderCoreBaseLandZoneEngineerAssignment()return 'review' end
+local idReads=0
 local function unit(i,x)
-    return {ready=0,frac=1,visible=true,GetWorkProgress=function()return 1/i end,GetEntityId=function()return i end,
+    return {ready=0,frac=1,visible=true,GetWorkProgress=function()return 1/i end,GetEntityId=function()idReads=idReads+1 return i end,
         GetAIBrain=function()return b end,GetArmy=function()return 2 end,
         GetPosition=function()return {x or 0,0,0} end,
         GetFractionComplete=function(u)return u.frac end,IsPaused=function(u)return u.paused end,
@@ -67,6 +68,7 @@ local function request()return GetBPToAssignToSMD(1,1,1,home,true) end
 assert(plan().count==0,'speculative construction')
 for i=1,120 do guns[i]=unit(i) end
 local p=plan()
+assert(idReads==120,'repeated launcher ID reads while sorting')
 assert(p.stock<=4 and p.count==0)
 assert(ConsiderCoreBaseLandZoneEngineerAssignment(home,1)=='review')
 assert(guns[120].checked and guns[120].paused and not guns[120].auto)
@@ -107,7 +109,19 @@ now=now+610
 assert(plan().threat==0,'expired capacity')
 income=45
 data.silos[2].visible=true
-assert(plan().count==1)
+guns={unit(10),unit(20),unit(30,101),unit(40,110)}
+guns[1].frac=0.4 guns[3].frac=0.5
+p=plan()
+assert(p.count==1 and not p.finish and p.complete==1)
+assert(p.quota[10]==0 and p.quota[20]>0 and not WantToPauseSMD(guns[2],false),'foundation stole first round')
+assert(p.quota[30]==0 and p.quota[40]==1,'remote foundation displaced operational site')
+local site=b.NemesisLaunchSites[502]
+local previous=site.expires
+plan()
+assert(b.NemesisLaunchSites[502]==site and site.expires>previous,'stable sighting was replaced or stale')
+guns[2].dead=true
+assert(plan().finish==guns[1],'last launcher lost')
+guns[2].dead=false
 -- Only independent, contemporaneous allied sightings warrant a surge.
 income=500
 data.silos[3].GetArmy=function()return 3 end

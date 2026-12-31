@@ -35,6 +35,20 @@ end
 
 for layout in (ai, hook):
     prefix = 'standalone ' if layout == ai else 'mixed '
+    ranges = section(layout / 'M28Land.lua', 'local outranged = false', 'if outranged then')
+    exercise(prefix + 'long-range screening', """
+local M28Map={subrefoNearbyEnemyLongRangeDFThreats='NrEnLRU',subrefiNearbyEnemyLongRangeDFThreat='NrEnLRT'}
+local M28UnitInfo={refiCombatRange='M28UCRN'}
+local function outranges(units)
+    local tLZTeamData={NrEnLRU=units,NrEnLRT=500}
+    local iFriendlyBestMobileDFRange=30
+""" + ranges + """
+    return outranged
+end
+check(outranges({{M28UCRN=25},{M28UCRN=52}}),'long-range cover behind a picket')
+check(not outranges({{},{M28UCRN=30}}),'equal or missing range')
+check(not outranges(nil) and not outranges({}),'threat score alone cannot identify range')
+""")
     engineer = (layout / 'M28Engineer.lua').read_text()
     order = engineer.index('    function NemesisTakeWreck(')
     helper = engineer.rfind('    local function lastOrder(worker)', 0, order)
@@ -810,6 +824,18 @@ acu.fake=nil
 novax[refoNovaxLastTarget]=acu acu.visible=false
 check(GetNovaxTarget(brain,novax)==tank,'last target needs current contact')
 acu.visible=true novax[refoNovaxLastTarget]=nil
+local weak,charged,hidden,missing=enemy('shield',7,500),enemy('shield',8,500),enemy('shield',9,500),enemy('exp',7,500)
+weak.MyShield={GetHealth=function()return 2999 end}
+charged.MyShield={GetHealth=function()return 3000 end}
+hidden.visible=false
+hidden.MyShield={GetHealth=function()error('read hidden shield')end}
+team.M28SFlArt={weak,charged,hidden}
+team.M28FatB={missing,charged,weak}
+GetNovaxTarget(brain,novax)
+check(table.getn(team.M28SFlArt)==2 and team.M28SFlArt[1]==weak and team.M28SFlArt[2]==hidden,
+    'keep weak and unseen shields in order')
+check(table.getn(team.M28FatB)==2 and team.M28FatB[1]==missing and team.M28FatB[2]==weak,
+    'shield pruning contaminated the independent Fatboy list')
 local monkey={UnitId='url0402',range=30,orders={}}
 function monkey:GetAIBrain() return brain end
 function monkey:GetPosition() return {0,0,0} end
