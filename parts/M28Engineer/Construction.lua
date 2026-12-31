@@ -1081,6 +1081,9 @@ do
 
     ConsiderActionToAssign = function(action, tech, bp, extra, skipDemand, additive, priority,
             data, state, team, plateau, zone, available, assigned, water, faction, noAssist, spare)
+        if action==refActionAssistSMD and not extra and not water then
+            extra=NemesisFirstRound(state,team)
+        end
         if (action==refActionRepairUnit or action==refActionRepairAllyUnit) and type(extra)=='table' and extra.UnitId
             and EntityCategoryContains(M28UnitInfo.refCategoryMex,extra.UnitId) and M28UnitInfo.IsUnitValid(extra)
             and NemesisMexUnsafe(LandOwner(team,M28Team,M28Map,M28Overseer),extra:GetPosition()) then return end

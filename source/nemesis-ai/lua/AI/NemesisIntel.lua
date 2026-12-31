@@ -30,7 +30,7 @@ local function classify(u)
         end
     end
     local value=math.max(20,(bp.Economy or {}).BuildCostMass or 0)
-    local tag={role=role,static=c.STRUCTURE,value=math.min(value,6000),range=range,exp=c.EXPERIMENTAL,
+    local tag={role=role,static=c.STRUCTURE,production=c.FACTORY,value=math.min(value,6000),range=range,exp=c.EXPERIMENTAL,
         tech=c.EXPERIMENTAL and 4 or c.TECH3 and 3 or c.TECH2 and 2 or 1}
     catalog[id]=tag
     return tag
@@ -189,6 +189,49 @@ function Profiles(b,home,now)
     end
     result.exposure=weak
     return result
+end
+
+-- Public spawn markers are hypotheses, never evidence of a living base.
+-- Return copied positions only; no caller needs access to a hidden unit.
+function ReconTargets(brain,starts,now)
+    local result,focus={},{}
+    local book=brain.NemesisIntel
+    local index=brain:GetArmyIndex()
+    for i=1,totalSlots do
+        if book and book.rows[i] and book.rows[i].when~=now then refresh(book,i,index,now) end
+        local r=book and book.rows[i]
+        if r and r.tag.static and IsEnemy(index,r.army) then
+            local t=r.tag
+            if t.production or t.role=='strategic' or t.role=='smd' or (t.role=='industry' and t.tech>=2) then
+                local weight=(t.role=='strategic' and 6 or t.production and 3 or 1)+t.tech
+                local previous=focus[r.army]
+                if not previous or weight>previous.weight or (weight==previous.weight and r.when>previous.when) then
+                    focus[r.army]={point={r.x,r.y,r.z},when=r.when,weight=weight}
+                end
+            end
+        end
+    end
+    for army,point in starts or {} do
+        if IsEnemy(index,army) then
+            local last=brain.NemesisReconAttempts and brain.NemesisReconAttempts[army] or -180
+            local known=focus[army]
+            local age=now-(known and known.when or 0)
+            if (not known or age>=45) and now-last>=90 then
+                table.insert(result,{army=army,point=known and known.point or {point[1],point[2],point[3]},
+                    age=age,weight=math.min(600,now-last)+(known and known.weight or 0)})
+            end
+        end
+    end
+    table.sort(result,function(a,b) return a.weight>b.weight or (a.weight==b.weight and a.army<b.army) end)
+    return result
+end
+
+function ReconAssigned(brain,army,now,age)
+    brain.NemesisReconAttempts=brain.NemesisReconAttempts or {}
+    brain.NemesisReconAttempts[army]=now
+    local stats=brain.NemesisRecon or {assigned=0}
+    stats.assigned,stats.last,stats.army,stats.age=stats.assigned+1,now,army,age
+    brain.NemesisRecon=stats
 end
 
 -- Evaluate the launch segment against last confirmed fixed SMD footprints.

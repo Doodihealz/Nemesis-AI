@@ -1655,3 +1655,96 @@ do
         return true
     end
 end
+
+do
+    local coreReview = ConsiderCoreBaseLandZoneEngineerAssignment
+    ConsiderCoreBaseLandZoneEngineerAssignment = function(state,team,plateau,zone,engineers)
+        local data = M28Team.tTeamData[team]
+        local now = GetGameTimeSeconds()
+        if data and (now>=900 or not M28Utilities.IsTableEmpty(data[M28Team.reftEnemyNukeLaunchers])
+            or M28Conditions.GetCurrentM28UnitsOfCategoryInTeam(M28UnitInfo.refCategorySMD,team)>0) then
+            local p = M28Conditions.NemesisDefense(team)
+            if p and state==p.state then
+                -- A modest late-game precaution uses the stock priority window.
+                -- Never shorten a real request or assume a hidden enemy silo.
+                local key = M28Map.refiTimeOfLastSMDPrioritisationRequest
+                if p.complete<p.count and (not state[key] or now-state[key]>360) then state[key]=now-350 end
+                -- Auto-build starts even on a gifted empty launcher. Pause only
+                -- spare sites, then let the normal reloader recheck after losses.
+                for _,u in p.excess or {} do
+                    if M28UnitInfo.IsUnitValid(u) and u:GetFractionComplete()>=1 and not u:IsPaused()
+                        and (M28Orders.bDontConsiderCombinedArmy or u.M28Active) then
+                        M28UnitInfo.PauseOrUnpauseUnitWithoutTracking(u,true)
+                        M28UnitInfo.SetUnitMissileAutoBuildStatus(u,false)
+                        M28Building.CheckIfWantToBuildAnotherMissile(u)
+                    end
+                end
+            end
+        end
+        return coreReview(state,team,plateau,zone,engineers)
+    end
+
+    -- The stock guard order otherwise favours the most advanced round.
+    -- Prioritize a late first load when a simultaneous salvo would leak.
+    function NemesisFirstRound(state,team)
+        local p = M28Conditions.NemesisDefense(team)
+        local u = p and p.behind
+        if u and p.state==state and p.ready<math.max(p.count,p.threat) and M28UnitInfo.IsUnitValid(u)
+            and not u:IsPaused() and M28UnitInfo.GetMissileCount(u)==0 then return u end
+    end
+
+    -- Game-ender templates bypass normal construction requests. Hide only
+    -- the redundant silo slot for this call. Shield and AA bookkeeping still
+    -- writes through to the original template.
+    local fortify = GETemplateConsiderDefences
+    GETemplateConsiderDefences = function(workers,builders,state,plateau,zone,template,id,team,limit)
+        local key = M28Map.subrefGESMDLocation
+        local pos = template[key]
+        if pos and pos[1] and pos[3] and not M28UnitInfo.IsUnitValid(template[M28Map.subrefGESMDUnit]) then
+            local p = M28Conditions.NemesisDefense(team)
+            if p then
+                local skip = p.outposts>=3
+                for _,site in p.sites do
+                    if VDist2Sq(pos[1],pos[3],site[1],site[3])<=60*60 then skip=true break end
+                end
+                if skip then template=setmetatable({[key]={}},{__index=template,__newindex=template}) end
+            end
+        end
+        return fortify(workers,builders,state,plateau,zone,template,id,team,limit)
+    end
+
+    local request = GetBPToAssignToSMD
+    GetBPToAssignToSMD = function(plateau,zone,team,state,core,low,power,engineers)
+        local p = M28Conditions.NemesisDefense(team)
+        if not p then return request(plateau,zone,team,state,core,low,power,engineers) end
+        if state[M28Map.reftObjectiveLocation] then return request(plateau,zone,team,state,core,low,power,engineers) end
+        if state == p.state and p.count > 0 then
+            -- Start independent reload clocks before committing all the
+            -- engineers to assisting one very slow missile.
+            local effort = math.min(540,math.max(120,p.income))
+            if p.built < p.count then return effort,false end
+            -- The fourth result requests a specific unfinished structure
+            -- via refActionRepairUnit. Keep the final crew on construction
+            -- without scheduling yet another foundation.
+            if core and p.finish and M28UnitInfo.IsUnitValid(p.finish) and p.finish:GetFractionComplete() < 1 then
+                return effort,false,nil,p.finish
+            end
+            local bp,assist,shield,building = request(plateau,zone,team,state,core,low,power,engineers)
+            if core and p.behind and math.max(p.count,p.threat)>p.ready and p.threat>=2 and not low and not power
+                and not shield and not building then return math.max(bp,effort),true end
+            if assist or shield or building then return bp,assist,shield,building end
+            return 0,false
+        end
+        local bp,assist,shield,building = request(plateau,zone,team,state,core,low,power,engineers)
+        if bp <= 0 or assist or shield or building then return bp,assist,shield,building end
+        if p.complete < p.count or p.outposts >= 3 then return 0,false end
+        if state==p.state and p.built>0 then return 0,false end
+        -- Keep a secondary base from requesting a copy of the entire pool.
+        for _,u in state[M28Map.subreftoLZOrWZAlliedUnits] or {} do
+            if M28UnitInfo.IsUnitValid(u) and EntityCategoryContains(M28UnitInfo.refCategorySMD,u.UnitId) then
+                if u:GetFractionComplete()>=1 then return 0,false end
+            end
+        end
+        return bp,false
+    end
+end

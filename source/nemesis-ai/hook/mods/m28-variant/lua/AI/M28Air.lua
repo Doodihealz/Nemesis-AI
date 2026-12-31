@@ -260,6 +260,109 @@ do
     end
 end
 
+-- Rotate spare scouts across rival production areas. Stock priority
+-- requests and commander survival keep first claim on the scout pool.
+do
+    local available=GetAvailableLowFuelAndInUseAirUnits
+    local Intel=import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua')
+    local Strategy=import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua')
+    local function ReconOwner(brain,team,data,now)
+        if not brain or not brain.NemesisAI or brain.Human or brain.M28Easy or brain.NemesisRetired
+            or brain.M28IsDefeated or brain.NemesisFallback or brain.M28Team~=team
+            or (brain.IsDefeated and brain:IsDefeated())
+            or not Strategy.LandOwner(team,M28Team,M28Map,M28Overseer)
+            or data[M28Team.refbFarBehindOnAir] or now<(brain.NemesisScreenUntil or 0)
+            or now<(brain.NemesisAirUntil or 0)
+            or not M28Utilities.IsTableEmpty(data[M28Team.reftPriorityUnitsWantingAirScout]) then return false end
+        local acu=brain:GetListOfUnits(categories.COMMAND,false,true)[1]
+        if not M28UnitInfo.IsUnitValid(acu) or acu:GetAIBrain()~=brain
+            or M28UnitInfo.GetUnitHealthPercent(acu)<0.7 then return false end
+        local _,state=M28Map.GetLandOrWaterZoneData(acu:GetPosition(),true,team)
+        return state and not state[M28Map.subrefbDangerousEnemiesInThisLZ]
+            and (state[M28Map.refiEnemyAirToGroundThreat] or 0)==0
+    end
+    local function ReconSafe(unit,team,sub,point)
+        if not M28Conditions.IsLocationInPlayableArea(point)
+            or M28Conditions.IsTargetNearActiveNukeTarget(point,team,65) then return end
+        local area,state=M28Map.GetLandOrWaterZoneData(point,true,team)
+        local p,z=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(point)
+        local origin=unit:GetPosition()
+        local from,cell=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(origin)
+        if not area or not state or not p or p<0 or not z or z<=0 or not from or from<0 or not cell or cell<=0
+            or (state[M28Map.refiRecentlyFailedScoutAttempts] or 0)>=2
+            or (state[M28Map.refiEnemyAirAAThreat] or 0)>0 or IsThereAAInZone(state,false,0,0)
+            or DoesEnemyHaveAAThreatAlongPath(team,from,cell,p,z,false,0,1,false,sub,false,nil,origin) then return end
+        return p,z,state
+    end
+    local function ReconReady(unit,brain)
+        if not M28UnitInfo.IsUnitValid(unit) then return false end
+        local fuel=unit:GetFuelRatio()
+        return unit:GetAIBrain()==brain
+            and (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
+            and not unit[M28UnitInfo.refbSpecialMicroActive] and not unit:IsUnitState('Attached')
+            and M28UnitInfo.GetUnitHealthPercent(unit)>=0.85 and (fuel<0 or fuel>=0.65)
+    end
+    GetAvailableLowFuelAndInUseAirUnits=function(team,sub,category,torps,snipe)
+        local free,low,busy,special=available(team,sub,category,torps,snipe)
+        if category~=M28UnitInfo.refCategoryAirScout then return free,low,busy,special end
+        local data=M28Team.tAirSubteamData[sub]
+        local now=GetGameTimeSeconds()
+        if not data then return free,low,busy,special end
+        for i=table.getn(free),1,-1 do
+            local unit=free[i]
+            local trip=unit.NemesisReconTrip
+            if trip then
+                local brain=unit:GetAIBrain()
+                local orders=unit[M28Orders.reftiLastOrders]
+                local order=orders and orders[1]
+                local point=order and order[M28Orders.subreftOrderPosition]
+                if brain==trip.owner and now<trip.expires and ReconReady(unit,brain) and ReconOwner(brain,team,data,now)
+                    and order and order[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueMove and point
+                    and point[1]==trip.point[1] and point[3]==trip.point[3]
+                    and M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(),trip.point)>20
+                    and ReconSafe(unit,team,sub,trip.point) then
+                    table.insert(busy,table.remove(free,i))
+                else unit.NemesisReconTrip=nil end
+            end
+        end
+        if not free[2] then return free,low,busy,special end
+        local roster = M28Team.tTeamData and M28Team.tTeamData[team]
+        local many = roster and table.getn(roster[M28Team.subreftoEnemyBrains] or {})>=5
+        if now<(many and 20 or 180) then return free,low,busy,special end
+        for _,brain in data[M28Team.subreftoFriendlyM28Brains] or {} do
+            if now>=(brain.NemesisReconUntil or 0) and ReconOwner(brain,team,data,now) then
+                local targets=Intel.ReconTargets(brain,M28Map.PlayerStartPoints,now)
+                local burst=many and free[6] and 2 or 1
+                for _,target in targets do
+                    local choice,plateau,zone,dist
+                    for i,unit in free do
+                        if ReconReady(unit,brain) then
+                            local p,z,state=ReconSafe(unit,team,sub,target.point)
+                            local d=M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(),target.point)
+                            if p and (not state[M28Map.refiTimeLastHadVisual] or now-state[M28Map.refiTimeLastHadVisual]>=45) and (not dist or d<dist) then
+                                choice,plateau,zone,dist=i,p,z,d
+                            end
+                        end
+                    end
+                    if choice then
+                        local unit=free[choice]
+                        M28Orders.IssueTrackedMove(unit,target.point,10,false,'NemRecon',false)
+                        unit[reftScoutAssignedPlateauAndZoneRef]={plateau,zone}
+                        unit.NemesisReconTrip={owner=brain,point=target.point,expires=now+45}
+                        brain.NemesisReconUntil=now+45
+                        Intel.ReconAssigned(brain,target.army,now,target.age)
+                        table.insert(busy,table.remove(free,choice))
+                        burst=burst-1
+                        if burst==0 then break end
+                    end
+                end
+            end
+            if not free[2] then break end
+        end
+        return free,low,busy,special
+    end
+end
+
 -- A wide connected front can have long walks even with no island drops.
 -- Use public deposit markers and the team's AA estimate to decide if the
 -- first transport is worth its cost. The regular flight planner owns it.

@@ -1,5 +1,20 @@
 
 do
+    -- A scout can cross a silo between engineer reviews. Use the existing
+    -- detection callback and require the observer's own live blip.
+    local detected = ConsiderAssigningUnitToZoneForBrain
+    ConsiderAssigningUnitToZoneForBrain = function(brain,u)
+        if brain and brain.NemesisAI and not brain.Human and not brain.NemesisFallback
+            and brain.NemesisPersonality=='nemesisai' and not brain.NemesisRetired and not brain.M28IsDefeated
+            and not M28Map.bIsCampaignMap and u and not IsDestroyed(u)
+            and EntityCategoryContains(M28UnitInfo.refCategorySMD + M28UnitInfo.refCategorySML,u.UnitId) then
+            M28Conditions.NemesisSighting(brain,u,GetGameTimeSeconds())
+        end
+        return detected(brain,u)
+    end
+end
+
+do
     -- This is the existing start-of-game strategy thread. On a reachable
     -- land front a lone adaptive player cannot trade its only factory for
     -- one early bomber. Keep explicit Air, Navy and other styles intact.
