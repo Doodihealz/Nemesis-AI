@@ -24,8 +24,10 @@ do
     -- only supported veterans with ample hull and a confirmed safe route.
     local availability = GetAvailableLowFuelAndInUseAirUnits
     local Strategy = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua')
+-- @NEMESIS PART Czar
     GetAvailableLowFuelAndInUseAirUnits = function(team, sub, category, torps, snipe)
         local free, low, busy, special = availability(team, sub, category, torps, snipe)
+        CzarDispatch(team,sub,category,free,busy)
         if low[2] and not M28Map.bIsCampaignMap and not M28Overseer.bNoRushActive
             and not M28Overseer.bPacifistModeActive and DedicatedWing(sub)
             and EntityCategoryContains(category, 'uaa0310') then

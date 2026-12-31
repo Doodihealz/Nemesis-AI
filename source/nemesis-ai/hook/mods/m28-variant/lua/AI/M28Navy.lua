@@ -146,6 +146,163 @@ do
         end
         return travel(unit, ctx, data, pond, zone, team, target, torpedoes)
     end
+    -- Land weapons cannot contribute from a permanent deep-water rally.
+    -- Let native threat gathering run first, then move prolonged consolidators
+    -- to a safe shore. Active crossings keep their order, not a micro flag.
+    local unassignedLand = MoveUnassignedLandUnits
+    local shorePolicy = import('/mods/nemesis-ai/lua/AI/NemesisExperimental.lua')
+    local shoreHulls = categories.LAND * categories.EXPERIMENTAL * categories.MOBILE
+    local function shoreOrder(u)
+        local orders = u[M28Orders.reftiLastOrders]
+        return orders and orders[1]
+    end
+    local function shoreEligible(u,team)
+        return M28UnitInfo.IsUnitValid(u) and not u:BeenDestroyed()
+            and EntityCategoryContains(shoreHulls,u.UnitId)
+            and EntityCategoryContains(M28UnitInfo.refCategoryAmphibious,u.UnitId)
+            and u:GetAIBrain().M28Team == team
+            and shorePolicy.Allowed(u:GetAIBrain(),M28Team,M28Map,M28Overseer)
+            and (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+            and (u[M28UnitInfo.refiAntiNavyRange] or 0) == 0
+            and u:GetFractionComplete() == 1 and u:GetHealth() > u:GetMaxHealth()*0.25
+            and not u.NemesisRecovery and not u[M28UnitInfo.refbSpecialMicroActive]
+            and not u[M28UnitInfo.refbUnitStuckAlternating]
+            and not u:IsUnitState('Attached') and not u:IsUnitState('TransportLoading')
+            and not u:IsUnitState('Building') and not u:IsUnitState('Upgrading')
+            and u:GetCurrentLayer() ~= 'Land'
+    end
+    local function shoreSafe(p,team)
+        if not M28Conditions.IsLocationInPlayableArea(p)
+            or GetTerrainHeight(p[1],p[3]) < GetSurfaceHeight(p[1],p[3])
+            or M28Conditions.IsTargetNearActiveNukeTarget(p,team,65) then return false end
+        local area,intel = M28Map.GetLandOrWaterZoneData(p,true,team)
+        return area and intel and not area[M28Map.subrefbPacifistArea]
+            and not intel[M28Map.subrefLZbSharedHumanBase]
+            and not intel[M28Map.subrefbDangerousEnemiesInThisLZ]
+            and (intel[M28Map.subrefThreatEnemyDFStructures] or 0) <= 0
+            and (intel[M28Map.refiEnemyAirToGroundThreat] or 0) <= 0
+    end
+    local function shorePoint(u,data,state,pond,team)
+        local origin = u:GetPosition()
+        local layer = M28UnitInfo.GetUnitPathingType(u)
+        local label = NavUtils.GetLabel(layer,origin)
+        if not label or label <= 0 then return end
+        local candidates,seen = {},{}
+        local enemy = state[M28Map.reftClosestEnemyBase]
+        local function add(area)
+            if not area then return end
+            for _,entry in area[M28Map.subrefAdjacentLandZones] or {} do
+                local ref = entry[M28Map.subrefWPlatAndLZNumber]
+                local plateau = ref and M28Map.tAllPlateaus[ref[1]]
+                local zones = plateau and plateau[M28Map.subrefPlateauLandZones]
+                local land = zones and zones[ref[2]]
+                local p = land and land[M28Map.subrefMidpoint]
+                if p and not seen[land] then
+                    seen[land] = true
+                    if shoreSafe(p,team) and NavUtils.GetLabel(layer,p) == label then
+                        local gap = M28Utilities.GetDistanceBetweenPositions(origin,p)
+                        table.insert(candidates,{p=p,gap=gap,score=gap + (enemy and
+                            M28Utilities.GetDistanceBetweenPositions(p,enemy)*0.2 or 0)})
+                    end
+                end
+            end
+        end
+        add(data)
+        local pondData = M28Map.tPondDetails[pond]
+        local waters = pondData and pondData[M28Map.subrefPondWaterZones] or {}
+        for i,entry in data[M28Map.subrefWZOtherWaterZones] or {} do
+            if i > 12 then break end
+            add(waters[entry[M28Map.subrefWZAWZRef]])
+        end
+        table.sort(candidates,function(a,b)
+            if a.score ~= b.score then return a.score < b.score end
+            if a.p[1] ~= b.p[1] then return a.p[1] < b.p[1] end
+            return a.p[3] < b.p[3]
+        end)
+        for i=1,math.min(3,table.getn(candidates)) do
+            local choice = candidates[i]
+            if u:CanPathTo(choice.p) then
+                local path,count,length = NavUtils.PathTo(layer,origin,choice.p)
+                if path and count and count > 0 and length and length <= choice.gap*1.65+30 then
+                    local safe = true
+                    for j=1,count,math.max(1,math.floor(count/12)) do
+                        local p = path[j]
+                        if M28Conditions.IsTargetNearActiveNukeTarget(p,team,65) then safe=false break end
+                        if GetTerrainHeight(p[1],p[3]) >= GetSurfaceHeight(p[1],p[3])
+                            and not shoreSafe(p,team) then safe=false break end
+                    end
+                    if safe then return choice.p,choice.gap end
+                end
+            end
+        end
+    end
+    MoveUnassignedLandUnits = function(data,state,pond,zone,team,units)
+        local relevant = false
+        for _,u in units do
+            if u.NemesisShore or (M28UnitInfo.IsUnitValid(u) and u:GetAIBrain().NemesisAI
+                and u:GetAIBrain().M28Team == team and EntityCategoryContains(shoreHulls,u.UnitId)
+                and EntityCategoryContains(M28UnitInfo.refCategoryAmphibious,u.UnitId)) then
+                relevant = true
+                break
+            end
+        end
+        if not relevant then return unassignedLand(data,state,pond,zone,team,units) end
+        local now = GetGameTimeSeconds()
+        local remaining,available = {},{}
+        for _,u in units do
+            local job = u.NemesisShore
+            local current = shoreOrder(u)
+            local eligible = shoreEligible(u,team) and not data[M28Map.subrefbPacifistArea]
+                and (state[M28Map.subrefWZThreatEnemyAntiNavy] or 0) <= 0
+            local keep = eligible and job and job.brain == u:GetAIBrain() and current == job.order
+                and now < job.expires and now-job.seen <= 12 and shoreSafe(job.point,team)
+            if keep then
+                local gap = M28Utilities.GetDistanceBetweenPositions(u:GetPosition(),job.point)
+                if gap < job.best-2 then job.best,job.progress=gap,now end
+                keep = now-job.progress <= 18
+                job.seen = now
+                if keep and u:IsIdleState() then
+                    M28Orders.IssueTrackedMove(u,job.point,2,false,'NemShore',false)
+                    job.order = shoreOrder(u)
+                end
+            end
+            if not keep then
+                if job then u.NemesisShore=nil u.NemesisShoreAfter=now+45 end
+                if not eligible then u.NemesisWaterWait=nil end
+                table.insert(remaining,u)
+                available[u]=eligible
+            end
+        end
+        if remaining[1] then unassignedLand(data,state,pond,zone,team,remaining) end
+        local consolidating = {}
+        for _,u in state[M28Map.subreftoAmphibiousConsolInWater] or {} do consolidating[u]=true end
+        for _,u in remaining do
+            if available[u] and consolidating[u] then
+                local wait = u.NemesisWaterWait
+                if not wait or now-wait.seen > 12 then wait={since=now} u.NemesisWaterWait=wait end
+                wait.seen=now
+                if now-wait.since >= 30 and now >= (u.NemesisShoreAfter or 0) then
+                    u.NemesisShoreAfter=now+15
+                    local p,gap = shorePoint(u,data,state,pond,team)
+                    if p then
+                        M28Orders.IssueTrackedMove(u,p,2,false,'NemShore',false)
+                        local issued = shoreOrder(u)
+                        local target = issued and issued[M28Orders.subreftOrderPosition]
+                        if issued and issued[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueMove
+                            and target and M28Utilities.GetDistanceBetweenPositions(target,p)<3 then
+                            u.NemesisShore={brain=u:GetAIBrain(),point=p,order=issued,best=gap,
+                                progress=now,seen=now,expires=now+math.min(540,65+gap*1.8/
+                                    math.max(1,u:GetBlueprint().Physics.MaxSpeed or 1))}
+                            u.NemesisWaterWait=nil
+                        end
+                    end
+                end
+            else
+                u.NemesisWaterWait=nil
+            end
+        end
+    end
+
     -- The stock quiet-water branch collects land raiders but never sends
     -- them onward. Resume only empty queues after its combat logic runs.
     local waterRaid = ManageLandRaidersInWaterZone
