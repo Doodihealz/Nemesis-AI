@@ -250,7 +250,7 @@ do
     end
 
     local function outpostDrop(brain, ship, now)
-        local team, plan = brain.M28Team, brain.NemesisOutpost
+        local team, plan = brain.M28Team, brain.NemesisIslandFlight
         if now < 270 or now > (plan and plan.untilTime or 900) or brain.NemesisPersonality ~= 'nemesisai'
             or brain.NemesisFallback or brain.NemesisOutpostOrdered or ship[refbCombatDrop] or ship.NemesisCargo
             or ship[M28UnitInfo.refbSpecialMicroActive] or not (M28Orders.bDontConsiderCombinedArmy or ship.M28Active)
@@ -321,7 +321,7 @@ do
             end
         end
         if best then
-            brain.NemesisOutpost = best
+            brain.NemesisIslandFlight = best
             return best.island, best.plateau, best.zone
         end
     end

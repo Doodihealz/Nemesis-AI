@@ -1982,7 +1982,7 @@ do
             or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex) < 7
             or brain:GetNumUnitsAroundPoint(M28UnitInfo.refCategoryAirFactory + M28UnitInfo.refCategoryNavalFactory,
                 origin, 90, 'Ally') > 0 then return end
-        local plan = brain.NemesisOutpost
+        local plan = brain.NemesisIslandFlight
         local expedition = plan and now <= plan.expires
         if expedition then
             if plan.island ~= island or not plan.loaded then return end

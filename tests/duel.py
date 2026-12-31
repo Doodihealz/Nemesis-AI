@@ -266,11 +266,11 @@ test(id==7 and p==1 and z==1,'safe unused island')
 ship.cargo={worker}
 brain.aa=true
 test(not outpostDrop(brain,ship,312),'unsafe on pickup')
-brain.NemesisOutpost=nil brain.aa=nil ship.cargo={}
+brain.NemesisIslandFlight=nil brain.aa=nil ship.cargo={}
 test(launch()==7,'retry fixture')
 ship.cargo={{UnitId='tank'}}
 test(not outpostDrop(brain,ship,314),'unrelated cargo')
-brain.NemesisOutpost=nil ship.cargo={}
+brain.NemesisIslandFlight=nil ship.cargo={}
 test(launch()==7,'next mission')
 ship.cargo={worker}
 test(outpostDrop(brain,ship,314)==7 and outpostDrop(brain,ship,375)==7,'retain in flight')
@@ -292,7 +292,7 @@ brain.reject=nil
 test(build() and used[1]==worker and not av[1][1],'track airfield')
 av[1]={worker}
 test(not build(),'one project')
-brain.NemesisOutpost=nil brain.NemesisOutpostOrdered=nil
+brain.NemesisIslandFlight=nil brain.NemesisOutpostOrdered=nil
 test(not build(),'no friendly income here')
 brain.mine=true area.MexAvailLoc={pad}
 test(not build(),'mex before factory')
@@ -792,6 +792,53 @@ test(request(33,false,false).skip==false,'M28 keeps its request')
 
 for layout,ai in (('standalone',root/'lua/AI'),('mixed',root/'hook/mods/m28-variant/lua/AI')):
     factory = (ai/'M28Factory.lua').read_text()
+    pair = factory[factory.index('-- A solo land army with room to deploy'):]
+    check(layout+' outnumbered land production', """
+local refsFactoryNextBlueprintOverride='M28FaOvrd'
+local id,upgrade='brl0110',false
+local function DetermineWhatToBuild()return id,upgrade end
+M28Map.refbCanPathToEnemyBaseWithLand="M28MapCanPathToEnemyWithLand" brain.M28MapCanPathToEnemyWithLand=true
+local tanks,guns=3,0
+local banned={}
+local factory={CanBuild=function(self,bp)return not self[bp] end}
+categories.url0103=5
+M28UnitInfo.refCategoryMobileDFLand=10
+M28UnitInfo.refCategoryLightAttackBot=3
+M28UnitInfo.IsUnitRestricted=function(bp,army)assert(army==8) return banned[bp] end
+function brain:GetArmyIndex()return 8 end
+function brain:GetCurrentUnits(cat)
+    if cat==7 then return tanks end
+    assert(cat==5)
+    return guns
+end
+""" + pair + """
+local function output()return DetermineWhatToBuild(brain,factory) end
+tick=200
+test(output()==id,'ordinary opening')
+brain.NemesisCloseFront=true test(output()==id,'point blank')
+brain.NemesisCloseFront=false
+test(output()=='url0103','artillery behind escorts')
+guns=3 test(output()=='url0107','restore screen')
+tanks=2 guns=0 test(output()=='url0107','replace losses')
+factory.url0107=true test(output()==id,'no Mantis') factory.url0107=nil
+banned.url0107=true test(output()==id,'restricted tank') banned.url0107=nil
+tanks=6 banned.url0103=true test(output()=='url0107','restricted artillery') banned.url0103=nil
+factory.url0103=true test(output()==id,'no artillery') factory.url0103=nil
+factory.M28FaOvrd=true test(output()==id,'explicit order') factory.M28FaOvrd=nil
+upgrade=true local a,b=output() test(a==id and b,'upgrade') upgrade=false
+for _,v in {'url0105','url0104','ura0102','url0101','url0202'} do
+    id=v test(output()==id,'preserve '..v)
+end
+id='url0107'
+for _,k in {'Human','M28Easy','NemesisSeaUntil','NemesisFallback','M28IsDefeated'} do
+    brain[k]=true test(output()==id,k) brain[k]=nil
+end
+brain.M28MapCanPathToEnemyWithLand=false test(output()==id,'disconnected') brain.M28MapCanPathToEnemyWithLand=true
+roster.friends[2]=enemy test(output()==id,'shared team') roster.friends[2]=nil
+tick=179 test(output()==id,'too soon')
+tick=180 test(output()=='url0103','normal production window')
+tick=780 test(output()==id,'release to stock planner')
+""")
     start = factory.index('    local function duelOpeningScreen(')
     screen = factory[start:factory.index('    GetBlueprintToBuildForLandFactory = function(',start)]
     wrapper = factory[start+len(screen):factory.index('    -- Use the first air line',start)]

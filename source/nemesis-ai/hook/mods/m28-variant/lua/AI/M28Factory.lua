@@ -1009,3 +1009,28 @@ do
         return bp, upgrade
     end
 end
+
+-- A solo land army with room to deploy can keep Medusas behind its
+-- Mantis screen. Count surviving escorts so a rout restarts tank production.
+do
+    local owner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+    local choose = DetermineWhatToBuild
+    DetermineWhatToBuild = function(brain, factory)
+        local id, upgrade = choose(brain, factory)
+        if upgrade or (id ~= 'url0107' and id ~= 'brl0110') or factory[refsFactoryNextBlueprintOverride]
+            or not brain.NemesisAI or brain.NemesisCloseFront ~= false or brain.NemesisFallback
+            or brain.NemesisSeaUntil or brain.NemesisPersonality ~= 'nemesisai' then return id, upgrade end
+        local now = GetGameTimeSeconds()
+        if now < 180 or now >= 780 or not brain[M28Map.refbCanPathToEnemyBaseWithLand]
+            or owner(brain.M28Team, M28Team, M28Map, M28Overseer) ~= brain
+            or not categories.url0103 or not factory:CanBuild('url0103') then return id, upgrade end
+        local screen = brain:GetCurrentUnits(M28UnitInfo.refCategoryMobileDFLand - M28UnitInfo.refCategoryLightAttackBot)
+        local army = brain:GetArmyIndex()
+        if screen >= 3 and brain:GetCurrentUnits(categories.url0103) < screen
+            and not M28UnitInfo.IsUnitRestricted('url0103', army) then return 'url0103', false end
+        -- The optional Hydra costs more mass and moves slower than a Mantis.
+        if id == 'brl0110' and factory:CanBuild('url0107')
+            and not M28UnitInfo.IsUnitRestricted('url0107', army) then return 'url0107', false end
+        return id, upgrade
+    end
+end
