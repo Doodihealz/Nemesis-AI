@@ -13,10 +13,10 @@ end
 
 -- A player's queued orders always win. On release cancel only an unchanged
 -- single tactical order. Never cancel a build, upgrade or factory queue.
-local function remember(unit)
+local function remember(unit, enemy)
     local cmd = unit:GetCommandQueue()[1]
     if cmd then
-        unit.NemesisPlayerOrder = {kind=cmd.commandType, id=cmd.targetId, x=cmd.x, z=cmd.z}
+        unit.NemesisPlayerOrder = {kind=cmd.commandType, id=cmd.targetId, x=cmd.x, z=cmd.z, enemy=enemy}
     end
 end
 
@@ -45,6 +45,16 @@ local function weaponRange(unit, layer)
     return reach
 end
 
+-- Mission props can remain visible enemies even when the script forbids
+-- combat. A unit that can take damage may still be a damage-threshold objective.
+local function protected(enemy)
+    return enemy:IsUnitState('DoNotTarget') or enemy.CanTakeDamage == false
+end
+
+local function targetable(brain, enemy)
+    return visible(brain, enemy) and not enemy:IsUnitState('Attached') and not protected(enemy)
+end
+
 local function engage(brain, unit, cats)
     local reach = weaponRange(unit)
     if reach == 0 then return end
@@ -53,7 +63,7 @@ local function engage(brain, unit, cats)
     if cats.MOBILE and not cats.COMMAND then radius = math.max(reach, cats.AIR and 180 or 95) end
     local best, value
     for _, enemy in brain:GetUnitsAroundPoint(targets, pos, radius, 'Enemy') do
-        if visible(brain, enemy) and not enemy:IsUnitState('Attached') then
+        if targetable(brain, enemy) then
             local range = weaponRange(unit, enemy:GetCurrentLayer())
             local d = distance(pos, enemy:GetPosition())
             if range > 0 and (d <= range*range or (cats.MOBILE and not cats.COMMAND)) then
@@ -70,7 +80,7 @@ local function engage(brain, unit, cats)
     end
     if best then
         IssueAttack({unit}, best)
-        remember(unit)
+        remember(unit, best)
         return true
     end
 end
@@ -109,26 +119,26 @@ local function advance(brain, unit, state, now)
         if not size or not size[1] or not size[2] then return end
         local x,z = size[1]/2, size[2]/2
         for _, enemy in brain:GetUnitsAroundPoint(targets, {x,0,z}, math.sqrt(x*x+z*z), 'Enemy') do
-            if visible(brain, enemy) and not enemy:IsUnitState('Attached') then
+            if targetable(brain, enemy) then
                 table.insert(state.contacts, enemy)
                 if table.getn(state.contacts) >= 64 then break end
             end
         end
     end
     local pos = unit:GetPosition()
-    local best, dist
+    local best, dist, contact
     for _, enemy in state.contacts do
-        if visible(brain, enemy) then
+        if targetable(brain, enemy) then
             local point = enemy:GetPosition()
             local d = distance(pos, point)
             if (not dist or d < dist) and weaponRange(unit, enemy:GetCurrentLayer()) > 0 then
-                best, dist = point, d
+                best, dist, contact = point, d, enemy
             end
         end
     end
     if best and (unit:GetBlueprint().CategoriesHash.AIR or unit:CanPathTo(best)) then
         IssueAggressiveMove({unit}, best)
-        remember(unit)
+        remember(unit, contact)
     end
 end
 
@@ -243,8 +253,14 @@ function Review(brain, unit, state)
     if now < (unit.NemesisNextReview or 0) then return end
     unit.NemesisNextReview = now + 12
     if unit:IsPaused() or unit:IsUnitState('Attached') or unit:IsUnitState('TransportLoading')
-        or unit:IsUnitState('Upgrading') or unit:IsUnitState('Enhancing') or unit:IsUnitState('Building')
-        or not unit:IsIdleState() or unit:GetCommandQueue()[1] then return end
+        or unit:IsUnitState('Upgrading') or unit:IsUnitState('Enhancing') or unit:IsUnitState('Building') then return end
+    -- A cutscene or objective change can protect an existing target.
+    -- Release verifies that the command is still ours and has no queued orders.
+    local order = unit.NemesisPlayerOrder
+    if order and order.enemy and visible(brain, order.enemy) and protected(order.enemy) then
+        Release(unit)
+    end
+    if not unit:IsIdleState() or unit:GetCommandQueue()[1] then return end
     unit.NemesisPlayerOrder = nil
     local c = unit:GetBlueprint().CategoriesHash
     if c.STRUCTURE and c.FACTORY then return produce(brain, unit, c) end

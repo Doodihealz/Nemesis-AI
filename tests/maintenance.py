@@ -123,6 +123,76 @@ check(table.getn(pending)==0 and table.getn(b.NemesisObservedWrecks)==1,'expired
 """)
 
 callbacks = (mod / 'hook/lua/SimCallbacks.lua').read_text()
+exercise('delegated campaign targets', """
+local tick, queue, clears = 0, {}, 0
+categories=setmetatable({},{__index=function() return 1 end})
+ScenarioInfo={type='campaign',size={512,512}}
+function import(name)
+    return {Visible=function(brain,u) return u.seen end}
+end
+function GetGameTick() return tick end
+function IssueClearCommands() clears=clears+1 queue={} end
+function IssueAttack(units,u) queue={{commandType=10,targetId=u.id}} end
+function IssueAggressiveMove(units,p) queue={{commandType=3,x=p[1],z=p[3]}} end
+local function actor(id,x)
+    local u={id=id,x=x,seen=true,CanTakeDamage=true}
+    function u:GetPosition() return {self.x,0,50} end
+    function u:GetCurrentLayer() return 'Land' end
+    function u:GetBlueprint()
+        return {CategoriesHash={MOBILE=true},Weapon={{MaxRadius=25,FireTargetLayerCapsTable={Land='Land'}}}}
+    end
+    function u:IsUnitState(key)
+        assert(self.seen,'consulted a hidden target')
+        return self[key]
+    end
+    function u:GetHealth() return 100 end
+    function u:GetEntityId() return self.id end
+    return u
+end
+local tank,gate,enemy=actor(1,10),actor(2,18),actor(3,31)
+function tank:GetCommandQueue()return queue end
+function tank:IsIdleState()return not queue[1] end
+function tank:IsPaused()return false end
+function tank:CanPathTo()return true end
+local b={close={gate},distant={gate}}
+function b:GetUnitsAroundPoint(cat,pos,radius)
+    if radius>95 then return self.distant end
+    return self.close
+end
+""" + (ai/'NemesisPlayerOrders.lua').read_text() + """
+local state={}
+local function step()
+    tick=tick+35
+    Review(b,tank,state)
+end
+gate.DoNotTarget=true
+step()
+check(not queue[1] and not state.contacts[1],'excluded from local fire and destination cache')
+gate.DoNotTarget=false gate.CanTakeDamage=false
+b.close={gate,enemy}
+step()
+check(queue[1].targetId==enemy.id,'choose vulnerable alternative')
+enemy.DoNotTarget=true
+step()
+check(clears==1 and not queue[1],'retire own attack when protection changes')
+gate.CanTakeDamage=true gate.CanBeKilled=false
+step()
+check(queue[1].targetId==gate.id,'damage threshold objectives remain legal')
+queue[2]={commandType=2,x=90,z=75}
+gate.DoNotTarget=true
+step()
+check(clears==1 and queue[2],'keep player queue')
+queue={} b.close={} gate.x=140 gate.DoNotTarget=false
+step()
+check(queue[1].x==140,'advance on a visible legal contact')
+gate.DoNotTarget=true
+step()
+check(clears==2 and not queue[1],'abort advance and recheck cached targets')
+gate.seen=false
+step()
+check(not queue[1],'fog before target state')
+""")
+
 exercise('reclaim priorities and boundaries', (ai / 'NemesisReclaim.lua').read_text() + """
 ScenarioInfo={MapData={PlayableRect={0,0,100,100}}}
 local b={MASS=0,ENERGY=0}
