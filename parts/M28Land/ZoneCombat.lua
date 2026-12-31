@@ -1,4 +1,67 @@
 -- Generated from the Nemesis fork of M28AI v326 by maudlin27, CC BY-NC-SA 4.0.
+-- A retreating experimental can occupy the same sector as an assault.
+-- Count it only while closing on the objective or actively attacking.
+local function Advancing(unit, target, now)
+    if unit.Dead or unit.NemesisRecovery or (unit[M28UnitInfo.refiDFRange] or 0) <= 0
+        or unit:GetHealth() < unit:GetMaxHealth() * 0.70 or unit:GetFractionComplete() < 1
+        or now - (unit[M28UnitInfo.refiTimeLastTriedRetreating] or -100) < 8
+        or unit:IsUnitState('Attached') or unit:IsIdleState() then return false end
+    local queue = unit[M28Orders.reftiLastOrders]
+    local order = queue and queue[1]
+    local kind = order and order[M28Orders.subrefiOrderType]
+    if kind == M28Orders.refiOrderIssueAttack then return now - (unit[M28UnitInfo.refiLastWeaponEvent] or -100) <= 5 end
+    if kind ~= M28Orders.refiOrderIssueAggressiveMove then return false end
+    local goal = order[M28Orders.subreftOrderPosition]
+    return goal and M28Utilities.GetDistanceBetweenPositions(goal, target)
+        < M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(), target)
+end
+
+local function ForwardSupport(origin, plateau, zone, target, team, formation)
+    local index = origin[M28Map.subrefLZPathingToOtherLZEntryRef]
+    local routes = origin[M28Map.subrefLZPathingToOtherLandZones]
+    local entry = index and index[target]
+    local route = entry and routes and routes[entry]
+    local path = route and route[M28Map.subrefLZNumber] == target and route[M28Map.subrefLZPath]
+    if not path or not path[2] then return 0 end
+    local zones = M28Map.tAllPlateaus[plateau][M28Map.subrefPlateauLandZones]
+    local point = zones[target] and zones[target][M28Map.subrefMidpoint]
+    if not point then return 0 end
+    -- Adjacent zones can lend units to this formation. Exclude those
+    -- units and count each reinforcing unit once, even during transfers.
+    local committed, counted
+    local resistance = 0
+    local now = GetGameTimeSeconds()
+    for _, id in path do
+        if id ~= zone and id ~= target then
+            local data = zones[id] and zones[id][M28Map.subrefLZTeamData]
+            local state = data and data[team]
+            if not state then return 0 end
+            resistance = resistance + (state[M28Map.subrefTThreatEnemyCombatTotal] or 0)
+            for _, unit in (state[M28Map.subrefLZTAlliedCombatUnits] or {}) do
+                if Advancing(unit, point, now) then
+                    if not counted then
+                        counted, committed = {}, {}
+                        for _, member in formation do counted[member] = true end
+                    end
+                    if not counted[unit] then
+                        counted[unit] = true
+                        table.insert(committed, unit)
+                    end
+                end
+            end
+        end
+    end
+    if not committed or not committed[1] then return 0 end
+    return math.max(0, M28UnitInfo.GetCombatThreatRating(committed, false) - resistance)
+end
+
+-- A second position can share the first route. Estimate both without
+-- crediting the same force twice or letting a weak position mask a strong one.
+local function FirebasePressure(count, total, strongest, support)
+    if count ~= 1 then return total, strongest, false end
+    return math.max(0, total - support), math.max(0, strongest - support), support >= 4000
+end
+
 local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, iPlateau, iLandZone, tAvailableCombatUnits, iFriendlyBestMobileDFRange, iFriendlyBestMobileIndirectRange, bWantIndirectReinforcements, tUnavailableUnitsInThisLZ, bDelayOrdersForHover, tbAdjZoneWithFriendlyCombatAndAdjacentDFEnemies)
     --Handles logic for main combat units (direct and indirect fire mobile units) that are noted as available to the land zone
     local bDebugMessages = false if M28Profiler.bGlobalDebugOverride == true then   bDebugMessages = true end
@@ -88,7 +151,6 @@ local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, i
 
     local iFirebaseThreatAdjust = 0
     local iFirebaseCloseCombatThreat = 0
-    local iAdjacentFirebaseThreat = 0
 
     local iAvailableCombatUnitThreat = M28UnitInfo.GetMassCostOfUnits(tAvailableCombatUnits)
     iAvailableCombatUnitThreat = iAvailableCombatUnitThreat + math.min(iAvailableCombatUnitThreat, tLZTeamData[M28Map.subrefiAvailableMobileShieldThreat])
@@ -108,7 +170,7 @@ local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, i
         local iCurDist
         local iClosestDist
         local iCurFirebaseThreat
-        local bIsAdjacent
+        local firebaseCount, cover = 0, 0
         local iDistToFirebase
         local iClosestDistFromAllFirebases = 100000
 
@@ -131,6 +193,7 @@ local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, i
                                 iClosestDist = iCurDist
                                 oNearestFirebaseUnit = oUnit
                                 if iCurDist < iClosestDistFromAllFirebases then
+                                    iClosestDistFromAllFirebases = iCurDist
                                     oClosestUnitFromAllFirebases = oUnit
                                 end
                             end
@@ -157,40 +220,12 @@ local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, i
                             if iDistToFirebase <= 140 then
                                 iCurFirebaseThreat = M28UnitInfo.GetMassCostOfUnits(tEnemyT2ArtiAndShields, true)
                                 if iCurFirebaseThreat > 0 then
-                                    iFirebaseCloseCombatThreat = tFirebaseLZTeamData[M28Map.subrefTThreatEnemyCombatTotal] + math.min(tFirebaseLZTeamData[M28Map.subrefTThreatEnemyCombatTotal] * 1.5, (tFirebaseLZTeamData[M28Map.subrefThreatEnemyShield] or 0)) --combat total excludes shields and t2 arti
-                                    bIsAdjacent = false
-                                    if M28Utilities.IsTableEmpty(tFirebaseLZData[M28Map.subrefLZPath]) == false then
-
-                                        --Include friendly units in LZs between here and the firebase
-                                        if bDebugMessages == true then
-                                            --LOG(sFunctionRef..': iLandZone='..reprs(iLandZone))
-                                            --LOG(sFunctionRef..': tPlateauAndLZ[2]='..reprs(tPlateauAndLZ[2]))
-                                            --LOG(sFunctionRef..': tLZData[M28Map.subrefLZPathingToOtherLZEntryRef][tPlateauAndLZ[2]]='..reprs(tLZData[M28Map.subrefLZPathingToOtherLZEntryRef][tPlateauAndLZ[2]]))
-                                            --LOG(sFunctionRef..': pathing='..reprs(tLZData[M28Map.subrefLZPathingToOtherLandZones][tLZData[M28Map.subrefLZPathingToOtherLZEntryRef][tPlateauAndLZ[2]]][M28Map.subrefLZPath]))
-                                            --LOG(sFunctionRef..': tLZData[M28Map.subrefLZPathingToOtherLandZones]='..reprs(tLZData[M28Map.subrefLZPathingToOtherLandZones]))
-                                            LOG(sFunctionRef..': Will cycle through all LZs between LZ'..reprs(iLandZone or 'nil')..' and LZ'..reprs(tPlateauAndLZ[2] or 'nil')..' and factor in friendly threat; Entry in pathing table='..reprs(tLZData[M28Map.subrefLZPathingToOtherLZEntryRef][tPlateauAndLZ[2]] or 'nil')..'; reprs of pathing='..reprs(tLZData[M28Map.subrefLZPathingToOtherLandZones][tLZData[M28Map.subrefLZPathingToOtherLZEntryRef][tPlateauAndLZ[2]]][M28Map.subrefLZPath])..'; tLZData[M28Map.subrefLZPathingToOtherLandZones]='..reprs(tLZData[M28Map.subrefLZPathingToOtherLandZones]))
-                                        end
-
-                                        for iEntry, iAdjacentLandZone in tLZData[M28Map.subrefLZAdjacentLandZones] do
-                                            if iAdjacentLandZone == tPlateauAndLZ[2] then
-                                                bIsAdjacent = true
-                                            end
-                                        end
-                                        for iEntry, iPathLZ in tFirebaseLZData[M28Map.subrefLZPath] do
-                                            if not(iPathLZ == iLandZone) then
-                                                if bDebugMessages == true then LOG(sFunctionRef..': Friendly LZ that will pass through to get to firebase='..iPathLZ..'; Friendly combat threat of this='..(M28Map.tAllPlateaus[tPlateauAndLZ[1]][M28Map.subrefPlateauLandZones][iPathLZ][M28Map.subrefLZTeamData][iTeam][M28Map.subrefLZTThreatAllyCombatTotal] or 'nil')) end
-                                                local tOtherFirebaseZoneTeamData = M28Map.tAllPlateaus[tPlateauAndLZ[1]][M28Map.subrefPlateauLandZones][iPathLZ][M28Map.subrefLZTeamData][iTeam]
-                                                iCurFirebaseThreat = iCurFirebaseThreat - (tOtherFirebaseZoneTeamData[M28Map.subrefLZTThreatAllyCombatTotal] or 0)
-                                                iFirebaseCloseCombatThreat = iFirebaseCloseCombatThreat + (tOtherFirebaseZoneTeamData[M28Map.subrefTThreatEnemyCombatTotal] or 0) - (tOtherFirebaseZoneTeamData[M28Map.subrefLZTThreatAllyCombatTotal] or 0)
-                                                if not(bHaveSignificantCombatCloserToFirebase) and M28Map.tAllPlateaus[tPlateauAndLZ[1]][M28Map.subrefPlateauLandZones][iPathLZ][M28Map.subrefLZTeamData][iTeam][M28Map.subrefLZTThreatAllyCombatTotal] >= 4000 then
-                                                    bHaveSignificantCombatCloserToFirebase = true
-                                                end
-                                            end
-                                        end
-                                    end
-                                    if bIsAdjacent then
-                                        --Track adjacent firebase threat so if we want to take this into account later we can; dont think we are double-counting this though so currently only using to affect decision on whether to automatically retreat
-                                        iAdjacentFirebaseThreat = iAdjacentFirebaseThreat + math.max(iCurFirebaseThreat, 0)
+                                    local combat = tFirebaseLZTeamData[M28Map.subrefTThreatEnemyCombatTotal] or 0
+                                    local shields = tFirebaseLZTeamData[M28Map.subrefThreatEnemyShield] or 0
+                                    iFirebaseCloseCombatThreat = math.max(iFirebaseCloseCombatThreat, combat + math.min(combat * 1.5, shields))
+                                    firebaseCount = firebaseCount + 1
+                                    if firebaseCount == 1 and tPlateauAndLZ[1] == iPlateau then
+                                        cover = ForwardSupport(tLZData, iPlateau, iLandZone, tPlateauAndLZ[2], iTeam, tAvailableCombatUnits)
                                     end
                                 end
                             end
@@ -202,6 +237,8 @@ local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, i
                 end
             end
         end
+        iFirebaseThreatAdjust, iFirebaseCloseCombatThreat, bHaveSignificantCombatCloserToFirebase =
+            FirebasePressure(firebaseCount, iFirebaseThreatAdjust, iFirebaseCloseCombatThreat, cover)
     end
 
     --If enemy has a firebase, then retreat if we dont have enough threat to beat it and we dont have significant indirect force
@@ -354,7 +391,7 @@ local function NemesisManageCombatUnitsInLandZone(tLZData, tLZTeamData, iTeam, i
 
     --Flag that we are attacking this firebase so other zones can also attack it instead of running if they are in scenario 1
     if oClosestUnitFromAllFirebases and (iFriendlyBestMobileIndirectRange or 0) > math.max(tLZTeamData[M28Map.subrefLZThreatEnemyBestMobileDFRange] or 0, tLZTeamData[M28Map.subrefLZThreatEnemyBestStructureDFRange] or 0) then
-        local tClosestFirebaseTeamData = M28Map.GetLandOrWaterZoneData(oClosestUnitFromAllFirebases:GetPosition(), true, iTeam)
+        local _, tClosestFirebaseTeamData = M28Map.GetLandOrWaterZoneData(oClosestUnitFromAllFirebases:GetPosition(), true, iTeam)
         if tClosestFirebaseTeamData then
             if bDebugMessages == true then LOG(sFunctionRef..': Time since we last had a zone wanting to attack this firebase zone='..(tClosestFirebaseTeamData[M28Map.refiTimeOfLastIndirectFirebaseAttack] or 'nil')) end
             if bRunFromFirebase == false then

@@ -1390,3 +1390,93 @@ M28Overseer.bNoRushActive=true test(not pair(),'no rush') M28Overseer.bNoRushAct
 roster.enemies[2]=player(2) test(not pair(),'duplicate army') roster.enemies[2]=player(3)
 test(pair(),'valid again')
 """)
+
+
+for prefix, ai in (('standalone', root/'lua/AI'), ('mixed', root/'hook/mods/m28-variant/lua/AI')):
+    land = (ai/'M28Land.lua').read_text()
+    route = land[land.index('local function Advancing('):land.index('local function NemesisManageCombatUnitsInLandZone(')]
+    check(prefix+' forward support against fortified positions', r"""
+M28Map.subrefLZPathingToOtherLZEntryRef='PathRfLZ'
+M28Map.subrefLZPathingToOtherLandZones='PathLZ'
+M28Map.subrefLZNumber=1
+M28Map.subrefLZPath=2
+M28Map.subrefPlateauLandZones='M28PlateauLandZones'
+M28Map.subrefLZTeamData='Subteam'
+M28Map.subrefLZTAlliedCombatUnits='AllComb'
+M28Map.subrefMidpoint='Midpoint'
+M28Map.subrefTThreatEnemyCombatTotal='ECTotal'
+M28UnitInfo.refiDFRange='M28UDFR'
+M28UnitInfo.refiTimeLastTriedRetreating='M28UnitTimeLstRetr'
+M28UnitInfo.refiLastWeaponEvent='M28LastWep'
+M28UnitInfo.GetCombatThreatRating=function(units)
+    local total=0
+    for _,u in units do total=total+u.power end
+    return total
+end
+local M28Orders={reftiLastOrders='M28OrdersLastOrders',subrefiOrderType=1,subreftOrderPosition=2,
+    refiOrderIssueAttack=3,refiOrderIssueAggressiveMove=4}
+local M28Utilities={GetDistanceBetweenPositions=function(a,b) return math.abs(a[1]-b[1]) end}
+local zones={}
+M28Map.tAllPlateaus={{M28PlateauLandZones=zones}}
+local function tank(power)
+    local u={M28UDFR=22,power=power,M28OrdersLastOrders={{4,{90,0,0}}}}
+    function u:GetPosition() return {40,0,0} end
+    function u:IsIdleState() return self.idle end
+    function u:IsUnitState(state) return self[state] end
+    function u:GetHealth() return self.hp or 100 end
+    function u:GetMaxHealth() return 100 end
+    function u:GetFractionComplete() return 1 end
+    return u
+end
+local function sector(id, units, threat)
+    zones[id]={Midpoint={100,0,0},Subteam={{AllComb=units,ECTotal=threat},{ECTotal=500}}}
+end
+local lead,borrowed=tank(6100),tank(1900)
+sector(1,{tank(90000)},0)
+sector(2,{lead,borrowed},1300)
+sector(3,{tank(600),borrowed},1700)
+sector(4,{tank(100)},22000)
+sector(5,{tank(80000)},0)
+local origin=zones[1]
+""" + route + r"""
+local function net(team, units) return ForwardSupport(origin,1,1,4,team or 1,units or {}) end
+test(net()==0,'no route recorded')
+origin.PathRfLZ={[4]=2}
+test(net()==0,'no route table')
+local route={4,{2,3,4}}
+origin.PathLZ={{5,{5}},route}
+test(net()==5600,'use intermediate zones and mobile direct fire only')
+test(net(1,{borrowed})==3700,'exclude already assigned troops')
+test(net(1,{lead,borrowed})==0,'no surplus after borrowing')
+for _,field in {'Dead','NemesisRecovery','Attached','idle'} do
+    lead[field]=true test(net()==0,'ignore '..field) lead[field]=nil
+end
+lead.hp=60 test(net()==0,'damaged') lead.hp=nil
+lead.M28UnitTimeLstRetr=tick-3 test(net()==0,'retreat') lead.M28UnitTimeLstRetr=nil
+lead.M28OrdersLastOrders={{4,{10,0,0}}}
+test(net()==0,'attack move away from target')
+lead.M28OrdersLastOrders={{3}}
+test(net()==0,'stale attack')
+lead.M28LastWep=tick-3 test(net()==5600,'engaged')
+lead.M28OrdersLastOrders={{4,{90,0,0}}}
+test(net(2)==0,'no enemy or negative support')
+test(net(3)==0,'no intel for this team')
+route[2]={1,2,3,4}
+test(net()==5600,'never count the current formation twice')
+route[2]={4}
+test(net()==0,'adjacent sector')
+route[2]={2,8,4}
+test(net()==0,'missing sector')
+route[2]={2,4}
+test(net()==6700,'one intervening force')
+route[1]=5
+test(net()==0,'stale route index')
+origin.PathRfLZ={}
+test(net()==0,'missing target')
+local cost,close,advance=FirebasePressure(1,8000,6500,4200)
+test(cost==3800 and close==2300 and advance,'single supported firebase')
+cost,close,advance=FirebasePressure(2,12000,9500,11000)
+test(cost==12000 and close==9500 and not advance,'overlapping firebases')
+cost,close,advance=FirebasePressure(1,4100,900,2000)
+test(cost==2100 and close==0 and not advance,'small force never waives retreat')
+""")
