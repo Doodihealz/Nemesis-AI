@@ -1,0 +1,174 @@
+
+-- Nemesis strategy, shared by standalone and mixed skirmishes.
+do
+    local Strategy = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua')
+    local LandOwner = Strategy.LandOwner
+    -- Adapted from maudlin27/M28AI 79db1754 (v331, CC BY-NC-SA 4.0).
+    -- Keep the existing choice of water zone. Use the point in front
+    -- of a functioning yard only when it remains in the same pond.
+    local originalRally = GetNearestWaterRallyPoint
+    GetNearestWaterRallyPoint = function(data, team, pond, zone)
+        local mid = originalRally(data, team, pond, zone)
+        if not mid or not LandOwner(team, M28Team, M28Map, M28Overseer) then return mid end
+        local plateau, id = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(mid)
+        if plateau ~= 0 or M28Map.tiPondByWaterZone[id] ~= pond then return mid end
+        local area = M28Map.tPondDetails[pond][M28Map.subrefPondWaterZones][id]
+        local state = area and area[M28Map.subrefWZTeamData][team]
+        local friends = state and state[M28Map.subreftoLZOrWZAlliedUnits]
+        if not friends then return mid end
+        for _, yard in friends do
+            if M28UnitInfo.IsUnitValid(yard) and EntityCategoryContains(M28UnitInfo.refCategoryAllHQFactories * categories.NAVAL, yard.UnitId)
+                and yard:GetFractionComplete() == 1 and yard:GetAIBrain().NemesisAI then
+                local pos = yard:GetPosition()
+                local point = M28Utilities.MoveInDirection(pos,M28Utilities.GetAngleFromAToB(pos,mid),8,true,false,true)
+                if point and point[1] and point[3] and M28Conditions.IsLocationInPlayableArea(point)
+                    and GetTerrainHeight(point[1],point[3]) < GetSurfaceHeight(point[1],point[3]) then
+                    local land, target = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(point)
+                    if land == 0 and M28Map.tiPondByWaterZone[target] == pond
+                        and not M28Conditions.IsTargetNearActiveNukeTarget(point,team,65) then return point end
+                end
+            end
+        end
+        return mid
+    end
+
+    -- Share only the current bombardment pass. A screen gets a point just
+    -- ahead of its capital ship, and immediately yields on enemy contact.
+    local travel = AdvanceWarship
+    local capital = categories.NAVAL * categories.EXPERIMENTAL * categories.MOBILE
+    local picket = M28UnitInfo.refCategoryFrigate + M28UnitInfo.refCategoryDestroyer
+    -- Only replace a generic trip toward the enemy base. Look for an
+    -- exposed port in sight, once per owner in this bombardment pass.
+    local function PortTarget(data, pond, team, brain)
+        local zones = M28Map.tPondDetails[pond][M28Map.subrefPondWaterZones]
+        local army = brain:GetArmyIndex()
+        local best, score
+        for i, entry in data[M28Map.subrefWZOtherWaterZones] or {} do
+            if i > 12 then break end
+            local area = zones[entry[M28Map.subrefWZAWZRef]]
+            local intel = area and area[M28Map.subrefWZTeamData][team]
+            if intel and not area[M28Map.subrefbPacifistArea]
+                and (intel[M28Map.subrefThreatEnemyStructureTotalMass] or 0) > 0
+                and (intel[M28Map.subrefWZThreatEnemyVsSurface] or 0) <= 0
+                and (intel[M28Map.subrefWZThreatEnemySubmersible] or 0) <= 0
+                and (intel[M28Map.refiEnemyAirToGroundThreat] or 0) <= 0 then
+                local checked = 0
+                for _, building in intel[M28Map.subrefTEnemyUnits] or {} do
+                    checked = checked + 1
+                    if checked > 12 then break end
+                    if M28UnitInfo.IsUnitValid(building) and EntityCategoryContains(M28UnitInfo.refCategoryStructure, building.UnitId) then
+                        local blip = building:GetBlip(army)
+                        if blip and blip:IsSeenNow(army) and not blip:IsKnownFake(army)
+                            and not M28UnitInfo.IsUnitUnderwater(building) and building:GetFractionComplete() == 1 then
+                            local point = building:GetPosition()
+                            local rating = (1 + math.min(3, Strategy.Reward(building) / 100))
+                                / (1 + building:GetHealth() / 2000 + i * 0.25)
+                            if (not score or rating > score) and M28Conditions.IsLocationInPlayableArea(point)
+                                and not M28Conditions.IsTargetNearActiveNukeTarget(point, team, 65) then
+                                best, score = point, rating
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best or false
+    end
+
+    AdvanceWarship = function(unit, ctx, data, pond, zone, team, target, torpedoes)
+        local state = data[M28Map.subrefWZTeamData][team]
+        if not torpedoes and target and (ctx.NemesisPickets or 0) < 3
+            and EntityCategoryContains(picket, unit.UnitId) and CanAdvanceWarship(unit, team, zone, state)
+            and unit:GetAIBrain().NemesisAI and GetGameTimeSeconds() - (unit[M28UnitInfo.refiLastWeaponEvent] or -100) > 6
+            and M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(), target) >
+                math.max(unit[M28UnitInfo.refiDFRange] or 0, unit[M28UnitInfo.refiIndirectRange] or 0) then
+            if ctx.NemesisLead == nil then
+                ctx.NemesisLead = false
+                if LandOwner(team, M28Team, M28Map, M28Overseer) then
+                    local rank = 0
+                    for _, ship in state[M28Map.subrefWZTAlliedSurfaceCombatUnits] or {} do
+                        if not ship.Dead and (EntityCategoryContains(capital, ship.UnitId)
+                            or (ship.BVStarted and math.max(ship[M28UnitInfo.refiDFRange] or 0, ship[M28UnitInfo.refiIndirectRange] or 0) >= 40))
+                            and ship:GetAIBrain() == unit:GetAIBrain() and CanAdvanceWarship(ship, team, zone, state)
+                            and M28UnitInfo.GetUnitHealthPercent(ship) >= 0.7 then
+                            local strength = ship.BVStarted and Strategy.Veteran(ship) or 0
+                            if strength > rank or (not ctx.NemesisLead and EntityCategoryContains(capital, ship.UnitId)) then
+                                ctx.NemesisLead, rank = ship, strength
+                                if not ship.BVStarted or strength >= 3 then break end
+                            end
+                        end
+                    end
+                end
+            end
+            local lead = ctx.NemesisLead
+            if lead and lead ~= unit and lead:GetAIBrain() == unit:GetAIBrain() then
+                local center = lead:GetPosition()
+                local index = (ctx.NemesisPickets or 0) + 1
+                local angle = M28Utilities.GetAngleFromAToB(center, target) + (index-2)*32
+                local point = M28Utilities.MoveInDirection(center, angle, 22, true, false, true)
+                if point and M28Conditions.IsLocationInPlayableArea(point)
+                    and not M28Conditions.IsTargetNearActiveNukeTarget(point, team, 65)
+                    and CanSailTo(unit:GetPosition(), point, pond) then
+                    M28Orders.IssueTrackedAggressiveMove(unit, point, 9, false, 'NavalEscort', false)
+                    ctx.NemesisPickets = index
+                    return true
+                end
+            end
+        end
+        local base = state[M28Map.reftClosestEnemyBase]
+        if unit.BVStarted and not torpedoes and base and target and not data[M28Map.subrefbPacifistArea]
+            and CanAdvanceWarship(unit, team, zone, state) and unit:GetAIBrain().NemesisAI
+            and M28Utilities.GetDistanceBetweenPositions(base, target) < 2
+            and GetGameTimeSeconds() - (unit[M28UnitInfo.refiLastWeaponEvent] or -100) > 6
+            and (state[M28Map.refiEnemyAirToGroundThreat] or 0) <= 0
+            and Strategy.Veteran(unit) > 0 and LandOwner(team, M28Team, M28Map, M28Overseer) then
+            local owner, origin = unit:GetAIBrain(), unit:GetPosition()
+            local range = math.max(unit[M28UnitInfo.refiDFRange] or 0, unit[M28UnitInfo.refiIndirectRange] or 0)
+            if range >= 40 and M28Utilities.GetDistanceBetweenPositions(origin, target) > range then
+                ctx.NemesisPorts = ctx.NemesisPorts or {}
+                if ctx.NemesisPorts[owner] == nil then ctx.NemesisPorts[owner] = PortTarget(data, pond, team, owner) end
+                local port = ctx.NemesisPorts[owner]
+                local gap = port and M28Utilities.GetDistanceBetweenPositions(origin, port)
+                if gap and gap > range and gap < range + 65 then
+                    local bearing = M28Utilities.GetAngleFromAToB(port, origin)
+                    local point = M28Utilities.MoveInDirection(port, bearing, range * 0.87, true, false, true)
+                    if point and M28Conditions.IsLocationInPlayableArea(point)
+                        and not M28Conditions.IsTargetNearActiveNukeTarget(point, team, 65)
+                        and CanSailTo(origin, point, pond) then
+                        local p, z = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(point)
+                        if p == 0 and z == zone then
+                            M28Orders.IssueTrackedAggressiveMove(unit, point, 8, false, 'NemPort', false)
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+        return travel(unit, ctx, data, pond, zone, team, target, torpedoes)
+    end
+    -- The stock quiet-water branch collects land raiders but never sends
+    -- them onward. Resume only empty queues after its combat logic runs.
+    local waterRaid = ManageLandRaidersInWaterZone
+    ManageLandRaidersInWaterZone = function(data, state, team, pond, zone, raiders)
+        waterRaid(data, state, team, pond, zone, raiders)
+        if data[M28Map.subrefbPacifistArea] or state[M28Map.subrefbEnemiesInThisOrAdjacentWZ]
+            or (state[M28Map.refiEnemyAirToGroundThreat] or 0) > 0
+            or not LandOwner(team, M28Team, M28Map, M28Overseer) then return end
+        local now = GetGameTimeSeconds()
+        for _, unit in raiders do
+            if M28UnitInfo.IsUnitValid(unit) and unit[M28Land.refiRaidingTargetZone]
+                and not unit[M28UnitInfo.refbSpecialMicroActive] and not unit[M28UnitInfo.refbUnitStuckAlternating]
+                and (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
+                and now - (unit[M28UnitInfo.refiTimeLastTriedRetreating] or -100) > 10
+                and unit:GetAIBrain().NemesisAI and unit:IsIdleState() then
+                local point = M28Land.NemesisRaidDestination(unit, team, unit[M28Land.refiRaidingBasePlateau],
+                    unit[M28Land.refiRaidingTargetZone])
+                if point then
+                    M28Orders.IssueTrackedAttackMove(unit, point, 3, false, 'RaidCrossing', false)
+                else
+                    M28Land.ClearUnitRaiderStatus(unit, team)
+                end
+            end
+        end
+    end
+end

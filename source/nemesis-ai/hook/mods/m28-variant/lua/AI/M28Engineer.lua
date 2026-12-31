@@ -1,0 +1,1657 @@
+-- @NEMESIS PART Construction
+-- @NEMESIS PART Adjacency
+-- @NEMESIS PART Paragon
+
+do
+    local LandOwner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+    local groundEngineers = M28UnitInfo.refCategoryEngineer * categories.LAND
+        - categories.COMMAND - categories.SUBCOMMANDER - categories.EXPERIMENTAL
+
+    -- Check the engine state and the actual order. Travel reclaim can have
+    -- a move action, or no assignment at all, during the economy review.
+    function NemesisHarvesting(u)
+        if not M28UnitInfo.IsUnitValid(u) or not EntityCategoryContains(groundEngineers,u.UnitId) then return false end
+        local brain=u:GetAIBrain()
+        if not brain.NemesisAI or brain.Human or brain.M28Easy or brain.NemesisFallback or M28Map.bIsCampaignMap
+            or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active) or u:IsUnitState('Attached')
+            or u:IsUnitState('Building') or u:IsUnitState('Repairing') then return false end
+        if u:IsUnitState('Reclaiming') then return true end
+        local q=u[M28Orders.reftiLastOrders]
+        local first=q and q[1]
+        local p=first and first[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueReclaim and first[M28Orders.subrefoOrderUnitTarget]
+        -- Include temporary reclaim during micro and live enemy targets.
+        -- Do not change the order, its owner or any movement override.
+        return p and not p:BeenDestroyed() and (p.ReclaimLeft or 1)>0 or false
+    end
+
+    function NemesisResumeCollector(u)
+        if u and u[M28UnitInfo.refbPaused] and NemesisHarvesting(u) and u:IsPaused() then
+            M28UnitInfo.PauseOrUnpauseMassUsage(u,false,u:GetAIBrain().M28Team)
+        end
+    end
+
+    local function working(unit)
+        -- An expired target can leave a stale Reclaiming state.
+        if unit[refiAssignedAction] ~= refActionReclaimArea then return unit:IsUnitState('Reclaiming') end
+        if unit:IsIdleState() then return false end
+        for _, prop in unit[reftUnitsWeAreReclaiming] or {} do
+            if not prop.Dead and (not prop.BeenDestroyed or not prop:BeenDestroyed()) then return true end
+        end
+        return false
+    end
+
+    -- A small map can have a single contested zone for most of a game.
+    -- Only take wrecks in build range, without moving into the fight.
+    local function salvage(unit, state, data, team, spare)
+        local brain = unit:GetAIBrain()
+        if not brain.NemesisAI or brain.M28Team ~= team or not M28Map.bReclaimManagerActive then return end
+        local now = GetGameTimeSeconds()
+        -- Only use an unassigned engineer already in reach of a prop
+        -- during the pass opening. Do not walk the expansion crew off route.
+        local early=now<240
+        if early and (now<134 or not brain.NemesisPass or not brain.NemesisPass.goal
+            or not brain.NemesisCloseFront or not brain.NemesisSeeker or brain.Human or brain.M28Easy
+            or brain.NemesisSeaUntil or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive
+            or unit.UnitId~='ual0105' or brain:GetCurrentUnits(groundEngineers)<7
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex)<5
+            or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain) then return end
+        if now < (brain.NemesisSalvageAfter or 0)
+            or state[M28Map.subrefLZbSharedHumanBase] or data[M28Map.subrefbPacifistArea]
+            or (data[M28Map.subrefTotalMassReclaim] or 0) < 10 or brain:GetEconomyStoredRatio('MASS') >= 0.88
+            or brain:GetEconomyStored('ENERGY') < 160 or brain.NemesisFallback or (brain.NemesisLastLine and now < brain.NemesisLastLine.start + 47)
+            or not EntityCategoryContains(groundEngineers, unit.UnitId)
+            or now - (unit[M28UnitInfo.refiTimeLastTriedRetreating] or -100) < 5
+            or unit[refbPrimaryBuilder] or unit[M28UnitInfo.refbSpecialMicroActive] or unit:IsPaused() or unit:IsUnitState('Attached')
+            or not (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
+            or not LandOwner(team, M28Team, M28Map, M28Overseer) then return end
+        if not unit:IsIdleState() then
+            -- The factory gives new workers a short rally move. Only
+            -- divert a free worker after it has cleared the factory.
+            local queue = unit:GetCommandQueue()
+            local cmd = queue[1]
+            if not cmd or queue[2] or cmd.commandType ~= 2 or cmd.targetId or not cmd.x
+                or M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(), {cmd.x,0,cmd.z}) > 5 then return end
+        end
+        local workers = brain:GetCurrentUnits(groundEngineers)
+        -- At twelve workers the ordinary planner already has a full
+        -- three-worker quota. Avoid a second full roster scan.
+        if workers >= 12 then return end
+        if not spare then
+            if now < (unit.NemesisNextSalvage or 0) or brain:GetCurrentUnits(M28UnitInfo.refCategoryLandFactory) < 1 then return end
+            local home = M28Map.GetPlayerStartPosition(brain)
+            for _, spot in data[M28Map.subrefMexUnbuiltLocations] or {} do
+                if M28Utilities.GetDistanceBetweenPositions(home, spot) < 30 then return end
+            end
+        end
+        brain.NemesisSalvageAfter = now + 2
+        local wanted = math.min(3, math.max(1, math.floor(workers / 4)))
+        for _, worker in brain:GetListOfUnits(groundEngineers, false, true) do
+            if M28UnitInfo.IsUnitValid(worker) and working(worker) then
+                wanted = wanted - 1
+                if wanted <= 0 then return end
+            end
+        end
+        local pos = unit:GetPosition()
+        if M28Conditions.IsTargetNearActiveNukeTarget(pos, team, 65)
+            or NemesisBuilderExposed(brain, pos, 32, 18, 4) then return end
+        local reach = (unit:GetBlueprint().Economy.MaxBuildDistance or 5) - 0.25
+        local best, value = nil, 0
+        for _, prop in M28Map.GetReclaimInRectangle(4, M28Utilities.GetRectAroundLocation(pos, reach)) or {} do
+            local mass = (prop.MaxMassReclaim or 0) * (prop.ReclaimLeft or 1)
+            if mass > value and prop.CachePosition and not prop:BeenDestroyed() and not prop[M28Map.refbUnreachableReclaim]
+                and M28Utilities.IsTableEmpty(prop[reftUnitsReclaimingUs])
+                and M28Utilities.GetDistanceBetweenPositions(pos, prop.CachePosition) <= reach then
+                best, value = prop, mass
+            end
+        end
+        if not best or (early and value<4) then return end
+        M28Orders.IssueTrackedReclaim(unit, best, false, 'NemSalvage', false, true)
+        local orders = unit[M28Orders.reftiLastOrders]
+        if orders and orders[1] and orders[1][M28Orders.subrefoOrderUnitTarget] == best then
+            if early then brain.NemesisSalvageAfter=now+8 end
+            if not spare then unit.NemesisNextSalvage = now + 9 end
+            unit[refiLastReclaimTargetValue] = value
+            local x,z = M28Map.GetReclaimSegmentsFromLocation(best.CachePosition)
+            TrackEngineerAction(unit, refActionReclaimArea, false, 1, nil, {x,z})
+            return true
+        end
+    end
+
+    -- Fields of Isis separates the old expansion from the mouth of the
+    -- enemy lane. Use only observed static defenses to check the new shelf.
+    local function inTurretRange(brain,point,margin)
+        local army=brain:GetArmyIndex()
+        for _,v in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryPD+M28UnitInfo.refCategoryStructureAA,point,130,'Enemy') do
+            local blip=M28UnitInfo.IsUnitValid(v) and v:GetBlip(army)
+            if blip and blip:IsSeenNow(army) and not blip:IsKnownFake(army) then
+                local reach=v[M28UnitInfo.refiCombatRange] or 0
+                for _,w in v:GetBlueprint().Weapon or {} do
+                    local ground=w.FireTargetLayerCapsTable and w.FireTargetLayerCapsTable.Land
+                    if ground and string.find(ground,'Land') and not w.ManualFire and not w.EnabledByEnhancement
+                        and (w.Damage or 0)>0 and w.WeaponCategory~='Death' then
+                        reach=math.max(reach,(w.MaxRadius or 0)+(w.DamageRadius or 0))
+                    end
+                end
+                if reach>0 and M28Utilities.GetDistanceBetweenPositions(point,v:GetPosition())<=reach+margin then return true end
+            end
+        end
+        return false
+    end
+
+    local function flankSite(brain,unit,home,marker,team)
+        local line=brain.NemesisPass
+        if not line or not line.goal or string.lower(ScenarioInfo.map or '')~='/maps/scmp_015/scmp_015.scmap'
+            or math.abs(line.goal[1]-home[1])>50 or math.abs(line.goal[3]-home[3])<90 then return end
+        local function mirrored(x,z)
+            if home[1]>256 then x=512-x end
+            if home[3]>256 then z=512-z end
+            return {x,GetTerrainHeight(x,z),z}
+        end
+        for _,offset in {{130,251},{135,247},{127,246},{137,253},{132,242}} do
+            local centre=mirrored(offset[1],offset[2])
+            local x=centre[1]+0.5
+            local z=centre[3]+(home[3]<256 and -9 or 9)+0.5
+            local seed={x,GetTerrainHeight(x,z),z}
+            -- The widest ring extends fifteen units plus the surrounding walls.
+            if not inTurretRange(brain,centre,21) and not NemesisBuilderExposed(brain,centre,46,32,7)
+                and not M28Conditions.IsTargetNearActiveNukeTarget(centre,team,65)
+                and brain:CanBuildStructureAt('uab2104',seed) and unit:CanPathTo(seed)
+                and NemesisFiringLane(brain,seed,marker) and NemesisFiringLane(brain,centre,line.goal) then
+                local good=true
+                for dx=-1,1 do for dz=-1,1 do
+                    if (dx~=0 or dz~=0) and not brain:CanBuildStructureAt('uab5101',{x+dx,GetTerrainHeight(x+dx,z+dz),z+dz}) then good=false end
+                end end
+                if good then return seed,centre end
+            end
+        end
+    end
+
+    -- Secure one unclaimed flank with a ground-capable Seeker. Use a
+    -- worker already passing through, leaving the next one for extraction.
+    local function expand(unit, state, data, team)
+        if unit.UnitId ~= 'ual0105' then return end
+        local brain = unit:GetAIBrain()
+        if not brain.NemesisSeeker or not brain.NemesisCloseFront or not brain.NemesisAI or brain.M28Team ~= team or brain.Human or brain.M28Easy
+            or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive or M28Map.bIsCampaignMap
+            or brain.NemesisFallback or brain.NemesisSeaUntil or brain[M28Overseer.refbCloseToUnitCap] then return end
+        local now = GetGameTimeSeconds()
+        local post = brain.NemesisOutpost
+        if now < 125 or now > 460 or (post and post.claim)
+            or now < (brain.NemesisPostCheck or 0)
+            or state[M28Map.subrefLZbSharedHumanBase] or data[M28Map.subrefbPacifistArea]
+            or unit[refbPrimaryBuilder] or unit[M28UnitInfo.refbSpecialMicroActive] or unit:IsPaused() or unit:IsUnitState('Attached')
+            or now - (unit[M28UnitInfo.refiTimeLastTriedRetreating] or -100) < 6
+            or not (M28Orders.bDontConsiderCombinedArmy or unit.M28Active) then return end
+        local pos = unit:GetPosition()
+        local home = M28Map.GetPlayerStartPosition(brain)
+        local dist = M28Utilities.GetDistanceBetweenPositions
+        local away = dist(pos, home)
+        if away < 85 or away > 185 or (post and dist(pos,post.gun) > 42) then return end
+        if LandOwner(team, M28Team, M28Map, M28Overseer) ~= brain then return end
+        if post and not post.claim and now < post.start + 42 and dist(pos,post.mex) <= 58
+            and brain:CanBuildStructureAt('uab1103',post.mex) and unit:CanBuild('uab1103')
+            and not M28UnitInfo.IsUnitRestricted('uab1103',brain:GetArmyIndex()) and unit:CanPathTo(post.mex)
+            and not M28Conditions.IsTargetNearActiveNukeTarget(post.mex,team,65)
+            and not NemesisMexUnsafe(brain,post.mex) and not NemesisBuilderExposed(brain,post.mex,35,17,4) then
+            local move = GetLocationToMoveForConstruction(unit,post.mex,'uab1103',0,true)
+            if move then
+                M28Orders.IssueTrackedMoveAndBuild(unit,post.mex,'uab1103',move,1,false,'NemClaim',false)
+                TrackEngineerAction(unit,refActionBuildMex,true,1)
+                post.claim = now
+                return true
+            end
+        end
+        if post or brain:GetCurrentUnits(M28UnitInfo.refCategoryLandFactory) < (brain.NemesisPass and 1 or 2)
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex) < 5
+            or brain:GetEconomyStored('MASS') < 38 or brain:GetEconomyStored('ENERGY') < 250 then return end
+        local id = 'uab2104'
+        if not unit:CanBuild(id) or M28UnitInfo.IsUnitRestricted(id,brain:GetArmyIndex()) then return end
+        brain.NemesisPostCheck = now + 4
+        local marker, target
+        local best = 58
+        for _, p in data[M28Map.subrefMexUnbuiltLocations] or {} do
+            local d = dist(pos,p)
+            if d < best and dist(home,p) >= 105 and GetTerrainHeight(p[1],p[3]) >= GetSurfaceHeight(p[1],p[3]) then
+                marker, best = p, d
+            end
+        end
+        if not marker or not unit:CanPathTo(marker) or not M28Utilities.IsTableEmpty(brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryStructureAA,marker,35,'Ally')) then return end
+        target = M28Utilities.MoveInDirection(marker,M28Utilities.GetAngleFromAToB(marker,home),26,true,true,false)
+        if not target or not M28Conditions.IsLocationInPlayableArea(target)
+            or not M28Utilities.IsTableEmpty(brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryLandFactory,target,50,'Ally')) then return end
+        local skirt = __blueprints[id].Physics
+        local dx, dz = math.mod(skirt.SkirtSizeX,2)/2, math.mod(skirt.SkirtSizeZ,2)/2
+        local x, z = math.floor(target[1]+0.5-dx)+dx, math.floor(target[3]+0.5-dz)+dz
+        local site = GetBestBuildLocationForTarget(unit,id,{x,GetTerrainHeight(x,z),z},{},6,false,true,true)
+        if not site or not M28Conditions.IsLocationInPlayableArea(site) or not brain:CanBuildStructureAt(id,site)
+            or dist(site,marker) > 35 or not NemesisFiringLane(brain,site,marker)
+            or M28Conditions.IsTargetNearActiveNukeTarget(site,team,65) or NemesisBuilderExposed(brain,site,38,20,4) then return end
+        local original=site
+        local seed,centre=flankSite(brain,unit,home,marker,team)
+        if seed then site=seed end
+        if not seed and brain.NemesisPass and inTurretRange(brain,site,5) then return end
+        local group = NavUtils.GetLabel('Land',site)
+        if not group or group <= 0 or group ~= NavUtils.GetLabel('Land',pos) then return end
+        local move = GetLocationToMoveForConstruction(unit,site,id,0,true)
+        if not move then return end
+        M28Orders.IssueTrackedMoveAndBuild(unit,site,id,move,1,false,'NemOutpost',false)
+        if (unit[M28Orders.refiOrderCount] or 0) == 0 then return end
+        unit[refiPlateauAndZoneTravelingBeforeTempReclaimOrder] = nil
+        TrackEngineerAction(unit,refActionBuildAA,true,1)
+        -- Offset the battery into the pass. Its centre is a rally point,
+        -- independent of the factories supplying it from home.
+        local p = M28Utilities.MoveInDirection(original,M28Utilities.GetAngleFromAToB(original,home)-95,10,true,true,false)
+        local cx,cz = math.floor(p[1]+0.5),math.floor(p[3]+0.5)
+        local anchor={cx,GetTerrainHeight(cx,cz),cz}
+        brain.NemesisOutpost = {gun=site,mex=marker,start=now,centre=centre or anchor,resourceAnchor=anchor,flank=centre and true,
+            lead=unit,crew={},orders=0,deadline=now+135}
+        state.NemesisPostJob = {unit=unit, stop=now+64, check=now+1,
+            action=unit[refiAssignedAction], site=site, gun=brain.NemesisOutpost.gun}
+        return true
+    end
+
+    -- Close the entire ring. Build the threatened edge first so even
+    -- a partial queue gives cover while the engineer finishes the back.
+    local wallThreats = M28UnitInfo.refCategoryMobileDFLand + M28UnitInfo.refCategoryPD + categories.COMMAND
+    local wallRing = {{1,0},{1,1},{1,-1},{0,1},{0,-1},{-1,0},{-1,1},{-1,-1}}
+    local ringSize = table.getn(wallRing)
+    local function enclosed(brain,centre)
+        local count=0
+        for _,wall in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryWall,centre,1.6,'Ally') do
+            if M28UnitInfo.IsUnitValid(wall) and wall:GetFractionComplete()==1 then count=count+1 end
+        end
+        return count>=ringSize
+    end
+    local function fortify(unit, state, data, team, battery)
+        if unit.UnitId ~= 'ual0105' then return end
+        local brain = unit:GetAIBrain()
+        if not brain.NemesisSeeker or not brain.NemesisCloseFront or not brain.NemesisAI or brain.M28Team ~= team
+            or brain.Human or brain.M28Easy or brain.NemesisFallback or brain.NemesisSeaUntil
+            or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive or brain[M28Overseer.refbCloseToUnitCap] then return end
+        local now = GetGameTimeSeconds()
+        if now < 180 or now > 690 or (not battery and now < (state.NemesisWallAfter or 0))
+            or state[M28Map.subrefLZbSharedHumanBase] or data[M28Map.subrefbPacifistArea]
+            or unit[refbPrimaryBuilder] or unit[M28UnitInfo.refbSpecialMicroActive] or unit:IsPaused() or unit:IsUnitState('Attached')
+            or now - (unit[M28UnitInfo.refiTimeLastTriedRetreating] or -100) < 5
+            or not (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
+            or (not battery and (brain:GetEconomyStored('MASS') < 18 or brain:GetEconomyStored('ENERGY') < 180))
+            or not unit:CanBuild('uab5101') or M28UnitInfo.IsUnitRestricted('uab5101',brain:GetArmyIndex())
+            or LandOwner(team,M28Team,M28Map,M28Overseer) ~= brain then return end
+        state.NemesisWallAfter = now + 2
+        local pos = unit:GetPosition()
+        local distance = M28Utilities.GetDistanceBetweenPositions
+        local group = NavUtils.GetLabel('Land',pos)
+        if not group or group <= 0 then return end
+        local gun, best = nil, 29
+        for _, u in brain:GetUnitsAroundPoint(categories.uab2104,pos,best,'Ally') do
+            if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain and u:GetFractionComplete() == 1
+                and now >= (u.NemesisWallCheck or 0)
+                and (not u.NemesisWall or (now >= u.NemesisWall.retry and u.NemesisWall.tries < 4)) then
+                local p = u:GetPosition()
+                local d = distance(pos,p)
+                if d < best and (not battery or distance(p,battery.centre)<=20) and group == NavUtils.GetLabel('Land',p)
+                    and not M28Conditions.IsTargetNearActiveNukeTarget(p,team,65)
+                    and not brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryLandFactory,p,7,'Ally')[1] then
+                    gun,best = u,d
+                end
+            end
+        end
+        if not gun or (not battery and NemesisBuilderExposed(brain,pos,32,16,3)) then return end
+        gun.NemesisWallCheck = now+8
+        local centre = gun:GetPosition()
+        local work = gun.NemesisWall
+        if enclosed(brain,centre) then
+            gun.NemesisWallCheck=now+24
+            gun.NemesisWall=nil
+            return
+        end
+        local target = state[M28Map.reftClosestEnemyBase]
+        local army = brain:GetArmyIndex()
+        local range = 65
+        for _, enemy in brain:GetUnitsAroundPoint(wallThreats,centre,range,'Enemy') do
+            local blip = M28UnitInfo.IsUnitValid(enemy) and enemy:GetBlip(army)
+            if blip and blip:IsSeenNow(army) and not blip:IsKnownFake(army) then
+                local p = enemy:GetPosition()
+                local d = distance(centre,p)
+                if d < range then target,range=p,d end
+            end
+        end
+        target = target or centre
+        local vx,vz = target[1]-centre[1], target[3]-centre[3]
+        local dx,dz = 0,0
+        if work then dx,dz=work.dx,work.dz
+        elseif math.abs(vx) > math.abs(vz) then dx = vx < 0 and -1 or 1
+        else dz = vz < 0 and -1 or 1 end
+        local count = 0
+        for _,offset in wallRing do
+            local x = centre[1]+dx*offset[1]-dz*offset[2]
+            local z = centre[3]+dz*offset[1]+dx*offset[2]
+            local site = {x, GetSurfaceHeight(x,z), z}
+            local pl,zone = M28Map.GetPlateauAndLandZoneReferenceFromPosition(site)
+            if pl and pl>0 and zone and zone>0 and M28Conditions.IsLocationInPlayableArea(site)
+                and CanBuildAtLocation(brain,'uab5101',site,pl,zone,nil,false,true,false,true,false) then
+                M28Orders.IssueTrackedBuild(unit,site,'uab5101',count>0,'NemWall',false)
+                count=count+1
+            end
+        end
+        if count == 0 then
+            gun.NemesisWallCheck=now+15
+            return
+        end
+        TrackEngineerAction(unit,refActionBuildWall,true,1)
+        gun.NemesisWall = {dx=dx,dz=dz,tries=work and work.tries+1 or 1,retry=now+38}
+        local post = brain.NemesisOutpost
+        if post and not battery and not state.NemesisPostJob then
+            state.NemesisPostJob = {unit=unit,stop=now+43,check=now+1,action=refActionBuildWall,
+                site=centre,gun=post.gun,wall=gun}
+        end
+        state.NemesisWallAfter = now+9
+        return true
+    end
+
+    -- Sweep low-value props near a free builder, including energy-only trees.
+    -- Leave another builder available and prefer wrecks and rich rocks.
+    local function patchWorker(unit,state,data,team)
+        local brain=unit:GetAIBrain()
+        local now=GetGameTimeSeconds()
+        if not brain.NemesisAI or not brain.NemesisPass or not brain.NemesisCloseFront or now<135
+            or now<(brain.NemesisPatchDue or 0) or brain.Human or brain.M28Easy or brain.NemesisFallback
+            or brain.M28Team~=team or brain.NemesisSeaUntil or M28Map.bIsCampaignMap
+            or not M28Map.bReclaimManagerActive or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive
+            or state[M28Map.subrefLZbSharedHumanBase] or data[M28Map.subrefbPacifistArea] or unit[refbPrimaryBuilder]
+            or not (M28Orders.bDontConsiderCombinedArmy or unit.M28Active) or unit[M28UnitInfo.refbSpecialMicroActive]
+            or unit.UnitId~='ual0105' or unit:IsPaused() or not unit:IsIdleState() or unit:IsUnitState('Attached')
+            or now-(unit[M28UnitInfo.refiTimeLastTriedRetreating] or -100)<8
+            or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain then return end
+        brain.NemesisPatchDue=now+3
+        local pos=unit:GetPosition()
+        local dist=M28Utilities.GetDistanceBetweenPositions
+        local best,value
+        local props=M28Map.GetReclaimInRectangle(4,M28Utilities.GetRectAroundLocation(pos,30))
+        local function available(prop)
+            return prop.CachePosition and not prop:BeenDestroyed() and not prop[M28Map.refbUnreachableReclaim]
+                and (prop.ReclaimLeft or 1)>0 and ((prop.MaxMassReclaim or 0)>0 or (prop.MaxEnergyReclaim or 0)>0)
+                and M28Utilities.IsTableEmpty(prop[reftUnitsReclaimingUs])
+        end
+        for _,prop in props or {} do
+            if available(prop) then
+                local p=prop.CachePosition
+                local score=((prop.MaxMassReclaim or 0)+(prop.MaxEnergyReclaim or 0)/20)*(prop.ReclaimLeft or 1)/(6+dist(pos,p))
+                if (not value or score>value) and (dist(pos,p)<5 or unit:CanPathTo(p)) then best,value=prop,score end
+            end
+        end
+        if not best then return end
+        local p=best.CachePosition
+        if NemesisBuilderExposed(brain,p,38,26,7) or M28Conditions.IsTargetNearActiveNukeTarget(p,team,65) then return end
+        M28Orders.IssueTrackedReclaim(unit,best,false,'NemPatch',false,true)
+        local q=unit[M28Orders.reftiLastOrders]
+        if not q or not q[1] or q[1][M28Orders.subrefoOrderUnitTarget]~=best then return end
+        local count=1
+        for _,prop in props do
+            if prop~=best and available(prop) and dist(p,prop.CachePosition)<6 and unit:CanPathTo(prop.CachePosition) then
+                M28Orders.IssueTrackedReclaim(unit,prop,true,'NemPatch',false,true)
+                count=count+1
+                if count>=5 then break end
+            end
+        end
+        unit[refiLastReclaimTargetValue]=(best.MaxMassReclaim or 0)*(best.ReclaimLeft or 1)
+        local x,z=M28Map.GetReclaimSegmentsFromLocation(p)
+        TrackEngineerAction(unit,refActionReclaimArea,false,1,nil,{x,z})
+        return true
+    end
+
+    -- Keep collecting between mass stalls. Only use a spare T1 worker in a
+    -- safe, already claimed zone. Leave a builder for expansion and repairs.
+    local function collect(unit, state, data, team, plateau, zone)
+        local brain = unit:GetAIBrain()
+        if not brain.NemesisAI or brain.M28Team ~= team or not M28Map.bReclaimManagerActive then return end
+        local now = GetGameTimeSeconds()
+        -- During the opening, let the zone planner finish the local
+        -- production line and dispatch expansion teams before topping up.
+        if now < 90 or now < (brain.NemesisReclaimCheck or 0)
+            or (now < 270 and (brain.NemesisCloseFront or (M28Map.iMapSize or 0) <= 256
+                or (state[M28Map.subrefLZbCoreBase] and brain:GetCurrentUnits(M28UnitInfo.refCategoryAirFactory) == 0)))
+            or now - (data[M28Map.subrefiTimeFailedToGetReclaim] or 0) < 5
+            or now - (state[M28Map.refiTimeLastRunFromEnemyLand] or 0) < 30
+            or state[M28Map.subrefLZbSharedHumanBase] or state[M28Map.subrefbEnemiesInThisOrAdjacentLZ]
+            or state[M28Map.subrefbLZWantsDFSupport]
+            or not M28Utilities.IsTableEmpty(data[M28Map.subrefMexUnbuiltLocations]) then return end
+        local mass = data[M28Map.subrefTotalMassReclaim] or 0
+        local significant = data[M28Map.subrefTotalSignificantMassReclaim] or 0
+        if mass < 35 or (significant < 35 and mass < 140)
+            or (now < 270 and significant < 90)
+            or not EntityCategoryContains(groundEngineers, unit.UnitId)
+            or unit[M28UnitInfo.refbSpecialMicroActive] or unit:IsPaused() or unit:IsUnitState('Attached')
+            or not LandOwner(team, M28Team, M28Map, M28Overseer)
+            or not NemesisSafeWreckZone(team, plateau, zone, data[M28Map.subrefMidpoint]) then return end
+
+        -- Count the normal allocator's jobs, including engineers travelling
+        -- to wrecks. The cap applies only to this extra source of orders.
+        brain.NemesisReclaimCheck = now + 3
+        local economy = M28Team.tTeamData[team]
+        if economy[M28Team.subrefbTeamIsStallingEnergy] or economy[M28Team.subrefiTeamAverageMassPercentStored] >= 0.85
+            or brain:GetEconomyStoredRatio('MASS') >= 0.85 or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex) < 3 then return end
+        local workers = brain:GetListOfUnits(groundEngineers, false, true)
+        local wanted = math.min(3, math.floor(table.getn(workers) / 4))
+        if wanted < 1 then return end
+        for _, worker in workers do
+            if (brain.NemesisCloseFront ~= nil and working(worker))
+                or (brain.NemesisCloseFront == nil and (worker[refiAssignedAction] == refActionReclaimArea or worker:IsUnitState('Reclaiming'))) then
+                wanted = wanted - 1
+                if wanted < 1 then return end
+            end
+        end
+        -- The native search reserves the target, verifies reachability,
+        -- issues a tracked order and releases the worker when it finishes.
+        return GetEngineerToReclaimNearbyArea(unit, 20, state, plateau, zone, false, false, nil, false, true)
+    end
+
+    -- Two staggered rows covering the approaches. Keep the middle clear
+    -- for reinforcements and reserve the entire wall ring.
+    local positions = {{9,0},{8,8},{9,-8},{0,9},{-8,8},{-9,0},{-8,-8},
+        {0,0},{14,5},{14,-5},{-14,5},{-14,-5},{6,14},{-6,14},{6,-14},{-6,-14}}
+    local function nextSeeker(brain, post, unit, guns, team)
+        local dist = M28Utilities.GetDistanceBetweenPositions
+        local occupied = {}
+        for _, gun in guns do table.insert(occupied,gun:GetPosition()) end
+        for _, job in post.crew do
+            if job.site then
+                local seen = false
+                for _,p in occupied do if dist(p,job.site)<1 then seen=true break end end
+                if not seen then table.insert(occupied,job.site) end
+            end
+        end
+        -- Resume the most advanced abandoned foundation first. An air
+        -- dodge may have cleared a perfectly good build order.
+        local resume
+        for _, gun in guns do
+            if gun:GetAIBrain()==brain and gun:GetFractionComplete()<1 and (not resume or gun:GetFractionComplete()>resume:GetFractionComplete()) then
+                local busy=false
+                for _,job in post.crew do
+                    if job.site and dist(job.site,gun:GetPosition())<1 then busy=true break end
+                end
+                if not busy and unit:CanPathTo(gun:GetPosition()) then resume=gun end
+            end
+        end
+        if resume and (not post.flank or not inTurretRange(brain,resume:GetPosition(),5)) then return resume:GetPosition(),resume end
+        local extra=table.getn(occupied)>=8
+        if extra and (table.getn(occupied)>=9 or brain:GetEconomyStored('MASS')<95
+            or brain:GetEconomyStored('ENERGY')<420 or GetGameTimeSeconds()>480) then return end
+        if post.orders>=15 or not unit:CanBuild('uab2104')
+            or M28UnitInfo.IsUnitRestricted('uab2104',brain:GetArmyIndex()) then return end
+        local f = post.centre
+        for _, offset in positions do
+            local x,z = f[1]+offset[1]+0.5, f[3]+offset[2]+0.5
+            local site = {x,GetTerrainHeight(x,z),z}
+            local clear = dist(site,post.mex)>5
+            for _,p in occupied do if dist(site,p)<5 then clear=false break end end
+            if clear and M28Conditions.IsLocationInPlayableArea(site) and brain:CanBuildStructureAt('uab2104',site)
+                and not M28Conditions.IsTargetNearActiveNukeTarget(site,team,65)
+                and unit:CanPathTo(site) then
+                local slots = 0
+                for dx=-1,1 do
+                    for dz=-1,1 do
+                        if (dx~=0 or dz~=0) and brain:CanBuildStructureAt('uab5101',{x+dx,GetTerrainHeight(x+dx,z+dz),z+dz}) then
+                            slots=slots+1
+                        end
+                    end
+                end
+                if slots==ringSize and (not post.flank or not inTurretRange(brain,site,5))
+                    and NemesisFiringLane(brain,site,post.mex) then return site end
+            end
+        end
+    end
+
+    -- Find a pair behind the flank, away from the nearest enemy base.
+    -- Only cache the markers. Recheck ownership, orders and danger on dispatch.
+    local function sideSites(home,anchor,goal)
+        local plateau=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(anchor)
+        local area=plateau and M28Map.tAllPlateaus[plateau]
+        if not area then return end
+        local dist=M28Utilities.GetDistanceBetweenPositions
+        local minimum=dist(anchor,goal)+12
+        local candidates,sites,best={},{},115
+        for _,p in area[M28Map.subrefPlateauMexes] or {} do
+            local d=dist(anchor,p)
+            if d>38 and d<=115 and dist(home,p)>80 and dist(p,goal)>minimum
+                and M28Conditions.IsLocationInPlayableArea(p) and NavUtils.CanPathTo('Land',anchor,p) then
+                for _,q in candidates do
+                    if dist(p,q)<28 and math.min(d,dist(anchor,q))<best then
+                        best=math.min(d,dist(anchor,q))
+                        sites=d<dist(anchor,q) and {q,p} or {p,q}
+                    end
+                end
+                table.insert(candidates,p)
+            end
+        end
+        return sites
+    end
+
+    local function sidePair(engineers,team,water)
+        if water or not engineers or not M28UnitInfo.IsUnitValid(engineers[1]) then return end
+        local brain=engineers[1]:GetAIBrain()
+        local post,line=brain.NemesisOutpost,brain.NemesisPass
+        if not post or not post.centre or not line or not line.goal
+            or not brain.NemesisAI or not brain.NemesisSeeker or not brain.NemesisCloseFront
+            or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive or brain.M28Team~=team or brain.Human or brain.M28Easy or brain.NemesisFallback or brain.NemesisSeaUntil
+            or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain then return end
+        local now=GetGameTimeSeconds()
+        local job=post.runner
+        local function unsafe(p)
+            return M28Conditions.IsTargetNearActiveNukeTarget(p,team,65) or NemesisBuilderExposed(brain,p,37,23,4)
+        end
+        if job then
+            local u=job.unit
+            local orders=M28UnitInfo.IsUnitValid(u) and u[M28Orders.reftiLastOrders]
+            local last=orders and orders[u[M28Orders.refiOrderCount]]
+            if not last or not last.NemesisSide or now>=job.stop or u:GetAIBrain()~=brain
+                or u[refiAssignedAction]~=refActionBuildMex or (u:IsIdleState() and not u:IsPaused()) or u:IsUnitState('Attached')
+                or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+                or (now>=job.check and unsafe(u:GetPosition())) then
+                post.runner=nil
+                post.sideRetry=now+10
+                return
+            end
+            if not u[M28UnitInfo.refbSpecialMicroActive] and u:IsPaused() and u[M28UnitInfo.refbPaused] and brain:GetEconomyStored('MASS')>28
+                and brain:GetEconomyStored('ENERGY')>200 then M28UnitInfo.PauseOrUnpauseMassUsage(u,false,team) end
+            if now>=job.check then job.check=now+2 end
+        else
+            if now<post.start+10 or now>680 or now<(post.sideRetry or 0) or (post.sideTrips or 0)>=5
+                or brain[M28Overseer.refbCloseToUnitCap] then return end
+            local home=M28Map.GetPlayerStartPosition(brain)
+            post.sideSites=post.sideSites or sideSites(home,post.resourceAnchor or post.centre,line.goal) or {}
+            if not post.sideSites or not post.sideSites[1] then return end
+            local dist=M28Utilities.GetDistanceBetweenPositions
+            local worker,best=nil,240
+            for _,u in engineers do
+                if M28UnitInfo.IsUnitValid(u) and u.UnitId=='ual0105' and u:GetAIBrain()==brain and u:GetFractionComplete()==1
+                    and not (post.crew and post.crew[u]) and not u[M28UnitInfo.refbSpecialMicroActive]
+                    and not u:IsPaused() and not u:IsUnitState('Attached') and not u:IsUnitState('Capturing')
+                    and (M28Orders.bDontConsiderCombinedArmy or u.M28Active) and M28UnitInfo.GetUnitHealthPercent(u)>=0.8
+                    and now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100)>=6 then
+                    local pos,action=u:GetPosition(),u[refiAssignedAction]
+                    local idle=u:IsIdleState()
+                    if (dist(pos,home)<50 or dist(pos,post.centre)<32 or dist(pos,post.sideSites[1])<43)
+                        and (idle or (not u[refbPrimaryBuilder] and (not action or action==refActionAssistLandFactory
+                            or action==refActionMoveToLandZone or (action==refActionReclaimArea and not u:IsUnitState('Reclaiming'))))) then
+                        local score=dist(pos,post.sideSites[1])+(idle and 0 or 50)
+                        if score<best and u:CanBuild('uab1103') and not unsafe(pos) then worker,best=u,score end
+                    end
+                end
+            end
+            if not worker then return end
+            post.sideRetry=now+9
+            if M28UnitInfo.IsUnitRestricted('uab1103',brain:GetArmyIndex()) or unsafe(post.centre) then return end
+            local first,second
+            for _,p in post.sideSites do
+                local pl,zone=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(p)
+                local data,state=M28Map.GetLandOrWaterZoneData(p,true,team)
+                if data and state and not data[M28Map.subrefbPacifistArea] and not state[M28Map.subrefLZbSharedHumanBase]
+                    and brain:CanBuildStructureAt('uab1103',p)
+                    and CanBuildAtLocation(brain,'uab1103',p,pl,zone,nil,false,true,false,false,true)
+                    and not NemesisMexUnsafe(brain,p) and not unsafe(p) and worker:CanPathTo(p) then
+                    if first then second=p else first=p end
+                end
+            end
+            if not first then return end
+            local move=GetLocationToMoveForConstruction(worker,first,'uab1103',0,true)
+            if not move then return end
+            if worker[refiAssignedAction] then ClearEngineerTracking(worker) end
+            M28Orders.IssueTrackedMoveAndBuild(worker,first,'uab1103',move,1,false,'NemSideMex',false)
+            if second then M28Orders.IssueTrackedBuild(worker,second,'uab1103',true,'NemSidePair',false) end
+            local orders=worker[M28Orders.reftiLastOrders]
+            local last=orders and orders[worker[M28Orders.refiOrderCount]]
+            if not last or last[M28Orders.subrefsOrderBlueprint]~='uab1103' then return end
+            last.NemesisSide=true
+            worker[refiPlateauAndZoneTravelingBeforeTempReclaimOrder]=nil
+            TrackEngineerAction(worker,refActionBuildMex,true,1)
+            job={unit=worker,stop=now+165,check=now+2}
+            post.runner=job
+            post.sideTrips=(post.sideTrips or 0)+1
+        end
+        local rest,found={},false
+        for _,u in engineers do
+            if u==job.unit then found=true else table.insert(rest,u) end
+        end
+        if found then return rest,job.unit end
+    end
+
+    -- Keep the battery staffed across zone reviews, even if its
+    -- original builder is killed. No exposed production is required.
+    local function muster(engineers, state, data, team, water)
+        if water or not engineers or not M28UnitInfo.IsUnitValid(engineers[1]) then return end
+        local brain = engineers[1]:GetAIBrain()
+        local post = brain.NemesisOutpost
+        if not post or not post.crew or not brain.NemesisAI or not brain.NemesisCloseFront or not brain.NemesisSeeker
+            or brain.Human or brain.M28Easy or brain.M28Team~=team or brain.NemesisFallback or brain.NemesisSeaUntil
+            or state[M28Map.subrefLZbSharedHumanBase] or data[M28Map.subrefbPacifistArea]
+            or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive or brain[M28Overseer.refbCloseToUnitCap] then return end
+        local now = GetGameTimeSeconds()
+        if now > post.deadline then post.crew=nil return end
+        if now < (post.review or 0) then return end
+        local dist = M28Utilities.GetDistanceBetweenPositions
+        local centre = post.centre
+        -- A newly online battery needs the two builders that previously
+        -- rolled off its own factory. Give them actual gun foundations to
+        -- reserve so they do not get pulled off their route for assists.
+        -- Count distinct arrivals and workers actually still en route.
+        -- Refill an interrupted slot, but bound retries and travel time.
+        local send=post.online and now<post.online+115 and (post.attempts or 0)<5 and now>=(post.sendBuilder or 0)
+            and brain:GetCurrentUnits(groundEngineers)>=10 and brain:GetCurrentUnits(M28UnitInfo.refCategoryMex)>=6
+        -- If the first builder died or was reassigned across zones, the
+        -- normal reinforcement code cannot start until one gun is online.
+        local seed=post.flank and not post.online and now>=post.start+22 and now>=(post.rescueAt or 0)
+            and (post.rescues or 0)<2 and brain:GetCurrentUnits(groundEngineers)>=7
+        if seed and M28UnitInfo.IsUnitValid(post.lead) and post.lead:GetAIBrain()==brain
+            and post.lead[refiAssignedAction]==refActionBuildAA and not post.lead:IsIdleState()
+            and now<post.start+70 then seed=false end
+        if seed then send=true end
+        local nearby = send
+        for _, u in engineers do
+            if M28UnitInfo.IsUnitValid(u) and u.UnitId=='ual0105' and (post.crew[u] or dist(u:GetPosition(),centre)<32) then nearby=true break end
+        end
+        if not nearby or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain
+            or M28Conditions.IsTargetNearActiveNukeTarget(centre,team,65) then return end
+        -- The economy manager can pause the lead engineer on arrival,
+        -- before the gun exists. Resume this job once power has recovered.
+        local lead=post.lead
+        if lead and not post.online and now<post.start+75 and M28UnitInfo.IsUnitValid(lead)
+            and lead:GetAIBrain()==brain and lead[refiAssignedAction]==refActionBuildAA
+            and lead[M28UnitInfo.refbPaused] and lead:IsPaused() and not lead[M28UnitInfo.refbSpecialMicroActive]
+            and (M28Orders.bDontConsiderCombinedArmy or lead.M28Active)
+            and brain:GetEconomyStored('ENERGY')>260 and brain:GetEconomyStored('MASS')>24
+            and not NemesisBuilderExposed(brain,lead:GetPosition(),27,15,1) then
+            M28UnitInfo.PauseOrUnpauseMassUsage(lead,false,team)
+        end
+        local guns = brain:GetUnitsAroundPoint(categories.uab2104,centre,20,'Ally')
+        if not post.online then
+            for _,gun in guns do
+                if M28UnitInfo.IsUnitValid(gun) and gun:GetAIBrain()==brain and gun:GetFractionComplete()==1 then
+                    post.lead=nil
+                    post.online=now
+                    post.deadline=now+400
+                    break
+                end
+            end
+            if post.online then seed=false end
+            if not post.online and (not seed or inTurretRange(brain,centre,21)
+                or NemesisBuilderExposed(brain,centre,41,26,6)) then return end
+        end
+        local count=0
+        for worker,job in post.crew do
+            if not M28UnitInfo.IsUnitValid(worker) or worker:GetAIBrain()~=brain or (not job.travel and dist(worker:GetPosition(),centre)>34)
+                or now>=job.stop or worker[refiAssignedAction]~=job.action or (worker:IsIdleState() and not worker:IsPaused()) then
+                post.crew[worker]=nil
+            else
+                if job.travel and dist(worker:GetPosition(),centre)<30 then job.travel=nil end
+                count=count+1
+            end
+        end
+        if send then
+            local expected=0
+            for u,_ in post.reinforcements or {} do
+                if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain()==brain
+                    and (post.crew[u] or dist(u:GetPosition(),centre)<32) then expected=expected+1 end
+            end
+            send=expected<2 and count<5 and table.getn(guns)<8
+        end
+        -- Once the perimeter is complete, release everyone. Recheck only
+        -- occasionally for losses while the initial expansion is active.
+        if count==0 and table.getn(guns)>=9 then
+            local complete = 0
+            for _,gun in guns do
+                if gun:GetAIBrain()==brain and gun:GetFractionComplete()==1
+                    and enclosed(brain,gun:GetPosition()) then
+                    complete=complete+1
+                end
+            end
+            if complete>=9 then post.review=now+12 return end
+        end
+        local function assign(u)
+            if not M28UnitInfo.IsUnitValid(u) or u.UnitId~='ual0105' or u:GetAIBrain()~=brain or u:GetFractionComplete()<1
+                or u[M28UnitInfo.refbSpecialMicroActive] or u:IsUnitState('Attached')
+                or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active) or M28UnitInfo.GetUnitHealthPercent(u)<0.65
+                or NemesisBuilderExposed(brain,u:GetPosition(),18,12,0) then return end
+            local far=dist(u:GetPosition(),centre)>31
+            if post.crew[u] then
+                if u:IsPaused() and u[M28UnitInfo.refbPaused] and brain:GetEconomyStored('MASS')>18
+                    and brain:GetEconomyStored('ENERGY')>260 then M28UnitInfo.PauseOrUnpauseMassUsage(u,false,team) end
+                return true
+            end
+            if not post.online and (not seed or count>0) then return end
+            if far and (not send or (post.reinforcements and post.reinforcements[u]) or dist(u:GetPosition(),M28Map.GetPlayerStartPosition(brain))>53
+                or u[refbPrimaryBuilder] or u:IsUnitState('Building') or u:IsUnitState('Repairing') or u:IsUnitState('Reclaiming')
+                or NemesisBuilderExposed(brain,centre,35,20,4)) then return end
+            local action=u[refiAssignedAction]
+            if u:IsUnitState('Capturing') or action==refActionSpecialShieldDefence or action==refActionManageGameEnderTemplate
+                or u:IsPaused() or count >= 5
+                or (not u:IsIdleState() and action and action~=refActionReclaimArea and action~=refActionMoveToLandZone)
+                or now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100)<4 then return end
+            local site, foundation
+            if u:IsIdleState() and action then ClearEngineerTracking(u) end
+            site,foundation=nextSeeker(brain,post,u,guns,team)
+            if foundation then
+                M28Orders.IssueTrackedRepair(u,foundation,false,'NemResumeGun',false)
+                TrackEngineerAction(u,refActionRepairUnit,false,1)
+            elseif site then
+                if far then
+                    local move=GetLocationToMoveForConstruction(u,site,'uab2104',0,true)
+                    if not move then return end
+                    M28Orders.IssueTrackedMoveAndBuild(u,site,'uab2104',move,1,false,'NemBatteryCrew',false)
+                else M28Orders.IssueTrackedBuild(u,site,'uab2104',false,'NemBattery',false) end
+                TrackEngineerAction(u,refActionBuildAA,true,1)
+                post.orders=post.orders+1
+            elseif seed or far or not fortify(u,state,data,team,post) then return end
+            if seed then
+                post.rescues=(post.rescues or 0)+1
+                post.rescueAt=now+47
+                post.lead=u
+            end
+            if far then
+                post.reinforcements=post.reinforcements or {}
+                post.reinforcements[u]=true
+                post.attempts=(post.attempts or 0)+1
+                post.sendBuilder=now+6
+                send=false
+            end
+            u[refiPlateauAndZoneTravelingBeforeTempReclaimOrder]=nil
+            post.crew[u]={site=site,action=u[refiAssignedAction],travel=far,stop=now+(far and 155 or 93)}
+            count=count+1
+            return true
+        end
+        local free, crew={},{}
+        for _,u in engineers do
+            if assign(u) then table.insert(crew,u) else table.insert(free,u) end
+        end
+        if crew[1] then return free,crew end
+    end
+
+    -- After the first interceptor and walled guns, extend both shoulders
+    -- of the pass. Keep the middle open for the ACU and reinforcements.
+    local shoulders={{9,-9},{8,9},{2,-8},{3,8},{13,-14},{14,12},
+        {17,-10},{15,10},{22,-8},{22,7},{11,-11},{10,14},
+        {16,-16},{16,16},{24,-14},{24,14},{7,8},{8,-8},{27,7},{27,-9},
+        {21,-20},{21,20},{16,-21},{16,21},{25,-17},{25,17},{8,-16},{8,16},
+        {12,-19},{12,19},{17,-7},{17,7},{15,-23},{15,23},{23,-22},{23,22}}
+    local function reinforcePass(brain,line,engineers,team,now)
+        if M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive or M28Map.bIsCampaignMap
+            or M28UnitInfo.IsUnitRestricted('uab2301',brain:GetArmyIndex()) then return end
+        local near=M28Utilities.GetDistanceBetweenPositions
+        local crews=line.pdCrew or {}
+        line.pdCrew=crews
+        local active=0
+        for u,job in crews do
+            if not M28UnitInfo.IsUnitValid(u) or u:GetAIBrain()~=brain or now>=job.stop
+                or u[refiAssignedAction]~=job.action or u[M28UnitInfo.refbSpecialMicroActive]
+                or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+                or u:IsUnitState('Attached') or M28UnitInfo.GetUnitHealthPercent(u)<0.7
+                or (u:IsIdleState() and not u:IsPaused() and now>job.start+2)
+                or (now>=job.check and (NemesisBuilderExposed(brain,u:GetPosition(),18,12,0)
+                    or M28Conditions.IsTargetNearActiveNukeTarget(job.site,team,65))) then
+                crews[u]=nil
+            else
+                if now>=job.check then
+                    job.check=now+2
+                    if u:IsPaused() and u[M28UnitInfo.refbPaused] and brain:GetEconomyStored('MASS')>=55
+                        and brain:GetEconomyStored('ENERGY')>=680 then M28UnitInfo.PauseOrUnpauseMassUsage(u,false,team) end
+                end
+                active=active+1
+            end
+        end
+
+        local function dispatch()
+            local mass=brain:GetEconomyStored('MASS')
+            local power=brain:GetEconomyStored('ENERGY')
+            if now<(line.pdNext or 0) or active>=2 or power<280 or mass<10
+                or (active>0 and (mass<60 or power<730))
+                or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex)<4 then return end
+            local builder,best
+            for _,u in engineers do
+                if not crews[u] and M28UnitInfo.IsUnitValid(u) and u.UnitId=='ual0208' and u:GetAIBrain()==brain
+                    and u:GetFractionComplete()==1 and not u[M28UnitInfo.refbSpecialMicroActive]
+                    and (M28Orders.bDontConsiderCombinedArmy or u.M28Active) and not u:IsPaused()
+                    and not u:IsUnitState('Attached') and not u:IsUnitState('Capturing') and not u:IsUnitState('Reclaiming')
+                    and M28UnitInfo.GetUnitHealthPercent(u)>0.7 and now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100)>=6 then
+                    local action=u[refiAssignedAction]
+                    local idle=u:IsIdleState()
+                    local d=near(u:GetPosition(),line.node)
+                    if d<88 and (idle or action==refActionMoveToLandZone or action==refActionReclaimArea
+                        or action==refActionAssistAirFactory or action==refActionAssistLandFactory) then
+                        local score=d+(idle and 0 or 20)
+                        if (not best or score<best) and u:CanBuild('uab2301')
+                            and not NemesisBuilderExposed(brain,u:GetPosition(),18,12,0) then builder,best=u,score end
+                    end
+                end
+            end
+            if not builder then return end
+            line.pdNext=now+5
+            -- Count unique guns, including foundations, plus reservations
+            -- that do not yet have a physical foundation on the terrain.
+            local occupied={}
+            local repair,priority
+            local function safe(p)
+                return not M28Conditions.IsTargetNearActiveNukeTarget(p,team,65)
+                    and not NemesisBuilderExposed(brain,p,27,17,1) and builder:CanPathTo(p)
+            end
+            for _,gun in brain:GetUnitsAroundPoint(categories.uab2301,line.node,34,'Ally') do
+                if M28UnitInfo.IsUnitValid(gun) and gun:GetAIBrain()==brain then
+                    local p=gun:GetPosition()
+                    table.insert(occupied,p)
+                    local score=gun:GetFractionComplete()
+                    if score==1 then score=-M28UnitInfo.GetUnitHealthPercent(gun) end
+                    if score > -0.68 and (not priority or score>priority) then
+                        local claimed=false
+                        for _,job in crews do if near(p,job.site)<2 then claimed=true break end end
+                        if not claimed and safe(p) then repair,priority=gun,score end
+                    end
+                end
+            end
+            for _,job in crews do
+                local found=false
+                for _,p in occupied do if near(p,job.site)<2 then found=true break end end
+                if not found then table.insert(occupied,job.site) end
+            end
+            local site
+            if repair then
+                site=repair:GetPosition()
+            else
+                local n=table.getn(occupied)
+                if n>=8 then line.pdNext=now+14 return end
+                if (n>=5 and mass<55 and brain:GetEconomyTrend('MASS')<0) or power<450 then return end
+                local function clear(p)
+                    for _,q in occupied do if near(p,q)<5 then return false end end
+                    return true
+                end
+                for _,offset in shoulders do
+                    local row=M28Utilities.MoveInDirection(line.node,line.angle,offset[1],true,true,false)
+                    local aim=M28Utilities.MoveInDirection(row,line.angle+90,offset[2],true,true,false)
+                    local x,z=math.floor(aim[1])+0.5,math.floor(aim[3])+0.5
+                    local p={x,GetTerrainHeight(x,z),z}
+                    if clear(p) and M28Conditions.IsLocationInPlayableArea(p) and brain:CanBuildStructureAt('uab2301',p)
+                        and not brain:GetUnitsAroundPoint(categories.uab2104,p,4,'Ally')[1]
+                        and NemesisFiringLane(brain,p,line.goal) and safe(p) then
+                        local plateau,zone=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(p)
+                        if CanBuildAtLocation(brain,'uab2301',p,plateau,zone,nil,false,true,true,true,false) then
+                            site=p
+                            break
+                        end
+                    end
+                end
+                if not site then return end
+            end
+            if builder[refiAssignedAction] then ClearEngineerTracking(builder) end
+            if repair then
+                M28Orders.IssueTrackedRepair(builder,repair,false,'NemRepairPass',false)
+                TrackEngineerAction(builder,refActionRepairUnit,false,1)
+            else
+                M28Orders.IssueTrackedBuild(builder,site,'uab2301',false,'NemExtendPass',false)
+                TrackEngineerAction(builder,refActionBuildEmergencyPD,true,1)
+            end
+            builder[refiPlateauAndZoneTravelingBeforeTempReclaimOrder]=nil
+            crews[builder]={site=site,action=builder[refiAssignedAction],start=now,check=now+1,stop=now+128}
+            active=active+1
+            line.pdNext=now+6
+        end
+        dispatch()
+        if active>0 then
+            local rest,busy={},{}
+            for _,u in engineers do
+                if crews[u] then table.insert(busy,u) else table.insert(rest,u) end
+            end
+            if busy[1] then return rest,busy end
+        end
+    end
+
+    -- A single Aeon interceptor can be saturated. Cover the two shoulders
+    -- from separate pads behind the guns. Count actual nearby interceptors
+    -- from ordinary construction as well as the opening projects.
+    local pads={{6,-10},{8,9},{3,7},{2,-8},{12,-6},{11,7},{5,-14},{5,14},{0,5},{0,-5}}
+    local function missileScreen(brain,line,engineers,team,now)
+        local work=line.intercept
+        local near=M28Utilities.GetDistanceBetweenPositions
+        if work then
+            local u=work.unit
+            if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain()==brain and u[refiAssignedAction]==work.action
+                and now<work.stop and not u[M28UnitInfo.refbSpecialMicroActive] and not u:IsUnitState('Attached')
+                and (M28Orders.bDontConsiderCombinedArmy or u.M28Active) and M28UnitInfo.GetUnitHealthPercent(u)>0.7
+                and not (u:IsIdleState() and now>work.start+2 and not u:IsPaused())
+                and not M28Conditions.IsTargetNearActiveNukeTarget(work.site,team,65)
+                and not NemesisBuilderExposed(brain,u:GetPosition(),18,12,0) then
+                if u:IsPaused() and u[M28UnitInfo.refbPaused] and brain:GetEconomyStored('MASS')>=60
+                    and brain:GetEconomyStored('ENERGY')>650 then M28UnitInfo.PauseOrUnpauseMassUsage(u,false,team) end
+                return u
+            end
+            line.intercept=nil
+        end
+        if now<(line.screenDue or 0) or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive
+            or M28Map.bIsCampaignMap or M28UnitInfo.IsUnitRestricted('uab4201',brain:GetArmyIndex()) then return end
+        local origin=line.node
+        local aim=M28Utilities.MoveInDirection(origin,line.angle,9,true,true,false)
+        local positions={}
+        local ready,guns=0,0
+        local unfinished
+        for _,v in brain:GetUnitsAroundPoint(categories.uab4201+categories.uab2301,aim,19,'Ally') do
+            if M28UnitInfo.IsUnitValid(v) and v:GetAIBrain()==brain then
+                if v.UnitId=='uab4201' then
+                    table.insert(positions,v:GetPosition())
+                    if v:GetFractionComplete()==1 then ready=ready+1 else unfinished=v end
+                elseif v:GetFractionComplete()==1 then guns=guns+1 end
+            end
+        end
+        -- Leave the first pair to the opening crew. Prioritize replacement
+        -- if the original interceptor is knocked out after handoff.
+        if not line.covered and (ready<1 or guns<1) then return end
+        local goal=guns>=4 and 4 or (guns>=2 and 3 or 2)
+        local forward=false
+        if ready>=goal then
+            local post=brain.NemesisOutpost
+            if not post or not post.online or not post.centre or ready<2 or guns<2
+                or brain:GetCurrentUnits(categories.ual0208)<3 then return end
+            local held=0
+            for _,v in brain:GetUnitsAroundPoint(categories.uab2104+categories.uab4201,post.centre,21,'Ally') do
+                if M28UnitInfo.IsUnitValid(v) and v:GetAIBrain()==brain then
+                    if v.UnitId=='uab4201' then return end
+                    if v:GetFractionComplete()==1 then held=held+1 end
+                end
+            end
+            if held<3 or NemesisBuilderExposed(brain,post.centre,44,30,6) then return end
+            forward=true
+            origin=post.centre
+            aim=origin
+            unfinished=nil
+        end
+        if brain:GetEconomyStored('ENERGY')<400 or brain:GetEconomyStored('MASS')<(ready<2 and 10 or 55)
+            or M28Conditions.IsTargetNearActiveNukeTarget(aim,team,65) then return end
+        local builder,best
+        for _,u in engineers do
+            if M28UnitInfo.IsUnitValid(u) and u.UnitId=='ual0208' and u:GetAIBrain()==brain and u:GetFractionComplete()==1
+                and not u[M28UnitInfo.refbSpecialMicroActive] and (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+                and not u:IsPaused() and not u:IsUnitState('Attached') and not u:IsUnitState('Capturing')
+                and M28UnitInfo.GetUnitHealthPercent(u)>0.7 and now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100)>=6 then
+                local action=u[refiAssignedAction]
+                local d=near(u:GetPosition(),aim)
+                if d<(forward and 115 or 87) and (not best or d<best) and u:CanBuild('uab4201')
+                    and (u:IsIdleState() or action==refActionMoveToLandZone or action==refActionAssistLandFactory or action==refActionAssistAirFactory)
+                    and not NemesisBuilderExposed(brain,u:GetPosition(),18,12,0) then builder,best=u,d end
+            end
+        end
+        if not builder then return end
+        local function clear(p)
+            for _,q in positions do if near(p,q)<6 then return false end end
+            return true
+        end
+        local function safe(p)
+            return M28Conditions.IsLocationInPlayableArea(p) and not M28Conditions.IsTargetNearActiveNukeTarget(p,team,65)
+                and not NemesisBuilderExposed(brain,p,29,18,1) and builder:CanPathTo(p)
+        end
+        line.screenDue=now+4
+        local site
+        if unfinished then
+            if not line.covered then return end
+            site=unfinished:GetPosition()
+            if not safe(site) then return end
+        else
+            local angle=forward and M28Utilities.GetAngleFromAToB(origin,line.node) or line.angle
+            for _,offset in pads do
+                local row=M28Utilities.MoveInDirection(origin,angle,offset[1],true,true,false)
+                local point=M28Utilities.MoveInDirection(row,angle+90,offset[2],true,true,false)
+                local x,z=math.floor(point[1])+0.5,math.floor(point[3])+0.5
+                local p={x,GetTerrainHeight(x,z),z}
+                if clear(p) and near(p,aim)<18 and safe(p) and (not forward or not inTurretRange(brain,p,5)) and brain:CanBuildStructureAt('uab4201',p)
+                    and not brain:GetUnitsAroundPoint(categories.uab2104,p,3,'Ally')[1] then
+                    local plateau,zone=M28Map.GetClosestPlateauOrZeroAndZoneToPosition(p)
+                    if CanBuildAtLocation(brain,'uab4201',p,plateau,zone,nil,false,true,true,true,false) then site=p break end
+                end
+            end
+            if not site then return end
+        end
+        if builder[refiAssignedAction] then ClearEngineerTracking(builder) end
+        if unfinished then
+            M28Orders.IssueTrackedRepair(builder,unfinished,false,'NemResumeTMD',false)
+            TrackEngineerAction(builder,refActionRepairUnit,false,1)
+        else
+            M28Orders.IssueTrackedBuild(builder,site,'uab4201',false,'NemOverlapTMD',false)
+            TrackEngineerAction(builder,refActionBuildTMD,true,1)
+        end
+        builder[refiPlateauAndZoneTravelingBeforeTempReclaimOrder]=nil
+        line.intercept={unit=builder,site=site,action=builder[refiAssignedAction],start=now,stop=now+110}
+        return builder
+    end
+
+    -- Keep the gun in front of the hydro and the interceptor behind it,
+    -- with overlapping coverage. Track each project across zone changes.
+    local function buildPass(brain,line,engineers,team,now)
+        local near=M28Utilities.GetDistanceBetweenPositions
+        local centre=line.node
+        if line.covered then
+            return reinforcePass(brain,line,engineers,team,now)
+        end
+        if not line.projects then
+            line.projects={
+                {id='uab4201',action=refActionBuildTMD,advance=6},
+                {id='uab2301',action=refActionBuildEmergencyPD,advance=10,face=line.goal},
+            }
+        end
+        -- Crossfire on the other approach. Leave room for reinforcements
+        -- and keep both guns inside the interceptor's umbrella.
+        if line.projects[2] and not line.projects[3] and brain.NemesisOutpost and brain.NemesisOutpost.centre then
+            local angle=M28Utilities.GetAngleFromAToB(centre,brain.NemesisOutpost.centre)
+            local cross=M28Utilities.MoveInDirection(centre,angle,15,true,true,false)
+            if cross and M28Conditions.IsLocationInPlayableArea(cross)
+                and near(cross,M28Utilities.MoveInDirection(centre,line.angle,10,true,true,false))>=14 then
+                line.projects[3]={id='uab2301',action=refActionBuildEmergencyPD,aim=cross,face=brain.NemesisOutpost.centre}
+            end
+        end
+        local complete=0
+        for _,job in line.projects do
+            job.foundation=nil
+            job.aim=job.aim or M28Utilities.MoveInDirection(centre,line.angle,job.advance,true,true,false)
+            for _,u in brain:GetUnitsAroundPoint(categories[job.id],job.aim,job.id=='uab4201' and 12 or 7,'Ally') do
+                if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain()==brain and (not job.foundation or u:GetFractionComplete()>job.foundation:GetFractionComplete()) then
+                    job.foundation=u
+                end
+            end
+            local unit=job.unit
+            if job.foundation and job.foundation:GetFractionComplete()==1 then
+                complete=complete+1
+                job.unit=nil
+            elseif unit and (not M28UnitInfo.IsUnitValid(unit) or unit:GetAIBrain()~=brain or now>job.stop
+                or unit[refiAssignedAction]~=job.order or unit:IsIdleState() or unit[M28UnitInfo.refbSpecialMicroActive]
+                or unit:IsUnitState('Attached') or M28UnitInfo.GetUnitHealthPercent(unit)<0.7) then
+                job.unit=nil
+            end
+        end
+        -- A blocked crossfire pad must not stall the rest of the battery.
+        -- Hand it over to the wider site search once the core pair is safe.
+        if complete<table.getn(line.projects) and line.projects[1].foundation and line.projects[2].foundation
+            and line.projects[1].foundation:GetFractionComplete()==1 and line.projects[2].foundation:GetFractionComplete()==1 then
+            line.firstPD=line.firstPD or now
+            if now-line.firstPD>28 and not line.projects[3].unit and not line.projects[3].foundation then
+                line.projects[3]=nil
+            end
+        end
+        -- A T2 gun has a two-by-two skirt. Fortify its exposed edge
+        -- and corners, leaving the supply lane between the guns open.
+        if complete==table.getn(line.projects) then
+            line.secured=line.secured or now
+            local pending=false
+            for _,job in line.projects do
+                if job.id=='uab2301' and not job.walled then pending=true end
+            end
+            if not pending or now-line.secured>=12 or M28UnitInfo.IsUnitRestricted('uab5101',brain:GetArmyIndex()) then
+                line.covered=now
+                line.projects=nil
+                return
+            end
+        end
+        local function build(u)
+            if not M28UnitInfo.IsUnitValid(u) or u.UnitId~='ual0208' or u:GetAIBrain()~=brain
+                or u:GetFractionComplete()<1 or u[M28UnitInfo.refbSpecialMicroActive] or u:IsUnitState('Attached')
+                or u:IsUnitState('Capturing') or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+                or near(u:GetPosition(),centre)>88 or M28UnitInfo.GetUnitHealthPercent(u)<0.7
+                or NemesisBuilderExposed(brain,u:GetPosition(),18,12,0) then return end
+            for _,job in line.projects do if job.unit==u then return true end end
+            if u:IsPaused() or now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100)<6
+                or (u[refiAssignedAction] and not u:IsIdleState() and u[refiAssignedAction]~=refActionMoveToLandZone
+                    and u[refiAssignedAction]~=refActionReclaimArea) then return end
+            if complete==table.getn(line.projects) and u:CanBuild('uab5101') and brain:GetEconomyStored('ENERGY')>240 and not M28Overseer.bNoRushActive and not M28Overseer.bPacifistModeActive then
+                for _,job in line.projects do
+                    if job.id=='uab2301' and not job.walled and near(u:GetPosition(),job.aim)<22 then
+                        local p=job.foundation:GetPosition()
+                        local phys=job.foundation:GetBlueprint().Physics
+                        local x=math.floor(p[1]-(phys.SkirtOffsetX or 0)+0.5)
+                        local z=math.floor(p[3]-(phys.SkirtOffsetZ or 0)+0.5)
+                        local target=job.face or line.goal
+                        local dx,dz=target[1]-x,target[3]-z
+                        local fx,fz=0,0
+                        if math.abs(dx)>math.abs(dz) then fx=dx<0 and -1 or 1 else fz=dz<0 and -1 or 1 end
+                        local count=0
+                        for _,side in {-0.5,0.5,-1.5,1.5} do
+                            local wx,wz=x+fx*1.5-fz*side,z+fz*1.5+fx*side
+                            local site={wx,GetTerrainHeight(wx,wz),wz}
+                            if M28Conditions.IsLocationInPlayableArea(site) and brain:CanBuildStructureAt('uab5101',site)
+                                and not M28Conditions.IsTargetNearActiveNukeTarget(site,team,65)
+                                and not NemesisBuilderExposed(brain,site,27,17,1) then
+                                M28Orders.IssueTrackedBuild(u,site,'uab5101',count>0,'NemShieldGun',false)
+                                count=count+1
+                            end
+                        end
+                        job.walled=true
+                        if count>0 then TrackEngineerAction(u,refActionBuildWall,true,1) return true end
+                    end
+                end
+            end
+            -- Start a gun immediately. The second T2 engineer can
+            -- build the interceptor alongside it.
+            for _,job in {line.projects[2],line.projects[1],line.projects[3]} do
+                if not job.unit and (not job.foundation or job.foundation:GetFractionComplete()<1)
+                    and (job~=line.projects[3] or (line.projects[1].foundation and line.projects[2].foundation
+                        and brain:GetEconomyStored('ENERGY')>350 and brain:GetCurrentUnits(M28UnitInfo.refCategoryMex)>=4))
+                    and now>=(job.next or 0) and (job.attempts or 0)<4 and u:CanBuild(job.id)
+                    and not M28UnitInfo.IsUnitRestricted(job.id,brain:GetArmyIndex()) then
+                    job.next=now+4
+                    local aim=job.aim
+                    local x,z=math.floor(aim[1]+0.5),math.floor(aim[3]+0.5)
+                    local site=job.foundation and job.foundation:GetPosition() or GetBestBuildLocationForTarget(u,job.id,{x,GetTerrainHeight(x,z),z},{},5,false,true,true)
+                    if site and job.face and not job.foundation and not NemesisFiringLane(brain,site,job.face) then
+                        site=nil
+                        for _,offset in {{3,0},{-3,0},{0,3},{0,-3},{4,3},{-4,3},{4,-3},{-4,-3}} do
+                            local sx,sz=x+offset[1],z+offset[2]
+                            local pad={sx,GetTerrainHeight(sx,sz),sz}
+                            if M28Conditions.IsLocationInPlayableArea(pad) and NemesisFiringLane(brain,pad,job.face)
+                                and brain:CanBuildStructureAt(job.id,pad) and u:CanPathTo(pad) then
+                                local test=GetBestBuildLocationForTarget(u,job.id,pad,{},1,false,true,true)
+                                if test and near(test,aim)<=7 and NemesisFiringLane(brain,test,job.face) then site=test break end
+                            end
+                        end
+                    end
+                    if not site and job.id=='uab4201' then
+                        site=GetBestBuildLocationForTarget(u,job.id,{x,GetTerrainHeight(x,z),z},{},10,false,true,true)
+                    end
+                    if site and near(site,aim)<=(job.id=='uab4201' and 12 or 7) and M28Conditions.IsLocationInPlayableArea(site) and (job.foundation or brain:CanBuildStructureAt(job.id,site))
+                        and not M28Conditions.IsTargetNearActiveNukeTarget(site,team,65) and not NemesisBuilderExposed(brain,site,27,17,1)
+                        and u:CanPathTo(site) then
+                        if job.foundation then
+                            M28Orders.IssueTrackedRepair(u,job.foundation,false,'NemFinishPass',false)
+                            TrackEngineerAction(u,refActionRepairUnit,false,1)
+                        else
+                            M28Orders.IssueTrackedBuild(u,site,job.id,false,'NemPassT2',false)
+                            TrackEngineerAction(u,job.action,true,1)
+                        end
+                        job.attempts=(job.attempts or 0)+1
+                        job.unit,job.order,job.stop=u,u[refiAssignedAction],now+132
+                        return true
+                    end
+                end
+            end
+        end
+        local rest,busy={},{}
+        for _,u in engineers do
+            if build(u) then table.insert(busy,u) else table.insert(rest,u) end
+        end
+        if busy[1] then return rest,busy end
+    end
+
+    -- A contact across the sector should not cancel work under a Seeker.
+    -- Keep only the assigned worker, and release it for real local threats.
+    local function upgradePass(engineers,state,data,team,water)
+        local first=engineers and engineers[1]
+        if water or not M28UnitInfo.IsUnitValid(first) then return end
+        local brain=first:GetAIBrain()
+        local line=brain.NemesisPass
+        if not line or not line.goal or not brain.NemesisAI or not brain.NemesisSeeker
+            or not brain.NemesisCloseFront or brain.Human or brain.M28Easy or brain.M28Team~=team
+            or brain.NemesisFallback or brain.NemesisSeaUntil or brain[M28Overseer.refbCloseToUnitCap]
+            or state[M28Map.subrefLZbSharedHumanBase] or data[M28Map.subrefbPacifistArea] then return end
+        local now=GetGameTimeSeconds()
+        if now<275 or now>1500 then return end
+        local near=M28Utilities.GetDistanceBetweenPositions
+        local centre=line.node
+        local workers
+        for _,u in engineers do
+            if M28UnitInfo.IsUnitValid(u) and u.UnitId=='ual0208' and u:GetAIBrain()==brain and u:GetFractionComplete()==1
+                and not u[M28UnitInfo.refbSpecialMicroActive] and not u:IsUnitState('Attached') and not u:IsUnitState('Capturing')
+                and (M28Orders.bDontConsiderCombinedArmy or u.M28Active) and near(u:GetPosition(),centre)<88
+                and M28UnitInfo.GetUnitHealthPercent(u)>0.70 then workers=true break end
+        end
+        if not workers or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain
+            or M28Conditions.IsTargetNearActiveNukeTarget(centre,team,65) then return end
+        local interceptor=missileScreen(brain,line,engineers,team,now)
+        if not interceptor then return buildPass(brain,line,engineers,team,now) end
+        local rest,found={},false
+        for _,u in engineers do
+            if u==interceptor then found=true else table.insert(rest,u) end
+        end
+        local free,busy=buildPass(brain,line,rest,team,now)
+        if not found then return free,busy end
+        busy=busy or {}
+        table.insert(busy,interceptor)
+        return free or rest,busy
+    end
+
+    local function recallMex(u,owner,team)
+        if not M28UnitInfo.IsUnitValid(u) then return end
+        local action=u[refiAssignedAction]
+        if action~=refActionBuildMex and action~=refActionCompletePartBuiltMex and action~=refActionRepairUnit
+            and action~=refActionRepairAllyUnit then return end
+        if u:GetAIBrain()~=owner or u[M28UnitInfo.refbSpecialMicroActive]
+            or u:IsUnitState('Attached') or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+            or EntityCategoryContains(categories.COMMAND,u.UnitId) then return end
+        local orders=u[M28Orders.reftiLastOrders]
+        local last=orders and orders[u[M28Orders.refiOrderCount] or 1]
+        if not last then return end
+        -- The tail tag reserves this engineer for both northern sites.
+        -- Check the first remaining build, skipping its approach move.
+        if last.NemesisSide and orders[2] then
+            M28Orders.UpdateRecordedOrders(u)
+            orders=u[M28Orders.reftiLastOrders]
+            last=orders and orders[1]
+            if last and last[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueMove then last=orders[2] end
+            if not last or last[M28Orders.subrefsOrderBlueprint]~='uab1103' then return end
+        end
+        local target=last[M28Orders.subrefoOrderUnitTarget]
+        local id=last[M28Orders.subrefsOrderBlueprint]
+        local site=last[M28Orders.subreftOrderPosition]
+        if not id and M28UnitInfo.IsUnitValid(target) then id,site=target.UnitId,target:GetPosition() end
+        if not id or not EntityCategoryContains(M28UnitInfo.refCategoryMex,id) or not NemesisMexUnsafe(owner,site) then return end
+        local pos=u:GetPosition()
+        local home=M28Map.GetPlayerStartPosition(owner)
+        local dist=M28Utilities.GetDistanceBetweenPositions
+        M28Orders.IssueTrackedClearCommands(u)
+        if dist(pos,home)>24 and dist(pos,site)<48 and not M28Conditions.IsTargetNearActiveNukeTarget(home,team,65)
+            and NavUtils.CanPathTo('Land',pos,home) then
+            M28Orders.IssueTrackedMove(u,home,5,false,'NemLeaveMex',false)
+        end
+    end
+
+    local function protectWork(engineers, state, team)
+        local job = state and state.NemesisPostJob
+        if not job then return end
+        local unit = job.unit
+        local now = GetGameTimeSeconds()
+        if (job.wall and not M28UnitInfo.IsUnitValid(job.wall)) or not M28UnitInfo.IsUnitValid(unit) or now >= job.stop or unit[refiAssignedAction] ~= job.action
+            or unit:IsIdleState() or unit:IsUnitState('Attached') or unit:IsPaused()
+            or unit[M28UnitInfo.refbSpecialMicroActive] or M28UnitInfo.GetUnitHealthPercent(unit) < 0.85
+            or not (M28Orders.bDontConsiderCombinedArmy or unit.M28Active) then
+            state.NemesisPostJob = nil
+            return
+        end
+        local brain = unit:GetAIBrain()
+        if not brain.NemesisAI or brain.M28Team ~= team or brain.Human or not brain.NemesisOutpost
+            or brain.NemesisOutpost.gun ~= job.gun then return end
+        if now >= job.check then
+            job.check = now + 1
+            if M28Conditions.IsTargetNearActiveNukeTarget(job.site,team,65)
+                or NemesisBuilderExposed(brain,unit:GetPosition(),42,15,3) then
+                state.NemesisPostJob = nil
+                return
+            end
+        end
+        local other, found = {}, {}
+        for _,worker in engineers or {} do
+            if worker == unit then table.insert(found,worker) else table.insert(other,worker) end
+        end
+        if found[1] then return other, found end
+    end
+
+    local filter = FilterToAvailableEngineersByTech
+    FilterToAvailableEngineersByTech = function(engineers, core, data, state, team, plateau, zone, water)
+        for _,u in engineers or {} do
+            if u[M28UnitInfo.refbPaused] then NemesisResumeCollector(u) end
+        end
+        local restSide,courier
+        if not water and not state[M28Map.subrefLZbSharedHumanBase] and not data[M28Map.subrefbPacifistArea] then
+            local owner=LandOwner(team,M28Team,M28Map,M28Overseer)
+            if engineers and owner and owner.NemesisPass then
+                for _,worker in engineers do recallMex(worker,owner,team) end
+            end
+            restSide,courier=sidePair(engineers,team,water)
+            if courier then engineers=restSide end
+        end
+        local free, crew = muster(engineers,state,data,team,water)
+        if free then engineers=free end
+        if courier then
+            crew=crew or {}
+            table.insert(crew,courier)
+        end
+        local rest,busy=upgradePass(engineers,state,data,team,water)
+        if busy then
+            engineers=rest
+            crew=crew or {}
+            for _,u in busy do table.insert(crew,u) end
+        end
+        -- Preserve only our own active reclaim queue. The first prop
+        -- often disappears between allocation passes while the rest remain.
+        if not water and core and engineers and engineers[1] and GetGameTimeSeconds()<240 then
+            local owner=engineers[1]:GetAIBrain()
+            local line=owner.NemesisPass
+            local worker=line and line.collector
+            if M28UnitInfo.IsUnitValid(worker) and owner.NemesisAI and not owner.Human and not owner.NemesisFallback
+                and owner.M28Team==team and worker:GetAIBrain()==owner and GetGameTimeSeconds()<line.release
+                and worker[refiAssignedAction]==refActionReclaimArea and not worker:IsIdleState() and not worker:IsPaused()
+                and not worker[M28UnitInfo.refbSpecialMicroActive] and not worker:IsUnitState('Attached')
+                and LandOwner(team,M28Team,M28Map,M28Overseer)==owner and M28UnitInfo.GetUnitHealthPercent(worker)>0.8
+                and not M28Conditions.IsTargetNearActiveNukeTarget(worker:GetPosition(),team,65)
+                and not NemesisBuilderExposed(owner,worker:GetPosition(),36,24,4) then
+                for i,u in engineers do
+                    if u==worker then
+                        crew=crew or {}
+                        table.insert(crew,u)
+                        local remaining={}
+                        for _,e in engineers do if e~=worker then table.insert(remaining,e) end end
+                        engineers=remaining
+                        break
+                    end
+                end
+            end
+        end
+        local others, protected = protectWork(engineers,state,team)
+        local available, assigned
+        if (crew or protected) and not (others or engineers)[1] then
+            assigned={}
+        else
+            available, assigned = filter(others or engineers, core, data, state, team, plateau, zone, water)
+        end
+        if crew then for _,worker in crew do table.insert(assigned,worker) end end
+        if protected then for _,worker in protected do table.insert(assigned,worker) end end
+        local first = available and available[1]
+        if not water and first and first[1] then
+            local spare = first[2] or available[2][1] or available[3][1]
+            local index
+            if expand(first[1], state, data, team) or fortify(first[1], state, data, team)
+                or (spare and patchWorker(first[1],state,data,team))
+                or (spare and collect(first[1], state, data, team, plateau, zone)) then
+                index = 1
+            elseif core and (GetGameTimeSeconds()>=240 or (GetGameTimeSeconds()>=134 and first[1]:GetAIBrain().NemesisPass)) then
+                -- Try one worker per pass. A worker under fire should not
+                -- block a safe one at the other end of the base.
+                local candidate = math.mod(state.NemesisSalvageIndex or 0, table.getn(first)) + 1
+                local owner = first[candidate]:GetAIBrain()
+                -- In a duel with an established workforce, preserve the
+                -- ordinary expansion and reclaim allocation.
+                if owner.NemesisAI and (owner.NemesisCloseFront ~= nil or owner:GetCurrentUnits(groundEngineers) < 4) then
+                    state.NemesisSalvageIndex = candidate
+                    if salvage(first[candidate], state, data, team, spare) then index = candidate end
+                end
+            end
+            if index then
+                table.insert(assigned, table.remove(first, index))
+                if not first[1] and not available[2][1] and not available[3][1] then return nil, assigned end
+            end
+        end
+        return available, assigned
+    end
+end
+
+-- GetReclaimablesInRect includes props in grid cells beyond the playable
+-- border. Native area selection can reserve one before the simulation
+-- rejects it. Return that worker to the current assignment pass. Never
+-- mark the shared map or a prop unreachable for another army.
+do
+    local LandDuel = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandDuel
+    local mobile = categories.LAND * M28UnitInfo.refCategoryEngineer
+        - categories.COMMAND - categories.SUBCOMMANDER - categories.EXPERIMENTAL - categories.POD
+    local choose = GetEngineerToReclaimNearbyArea
+    GetEngineerToReclaimNearbyArea = function(u, priority, state, plateau, zone, energy, nearby, minimum, water, answer)
+        local ok = choose(u,priority,state,plateau,zone,energy,nearby,minimum,water,answer)
+        if not ok or water or u[refiAssignedAction] ~= refActionReclaimArea then return ok end
+        local orders = u[M28Orders.reftiLastOrders]
+        local first = orders and orders[1]
+        if not first or orders[2] or first[M28Orders.subrefiOrderType] ~= M28Orders.refiOrderIssueReclaim then return ok end
+        local prop = first[M28Orders.subrefoOrderUnitTarget]
+        local point = prop and prop.CachePosition
+        if not point or not point[1] or not point[3] or M28Conditions.IsLocationInPlayableArea(point)
+            or not EntityCategoryContains(mobile,u.UnitId) or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+            or u[M28UnitInfo.refbSpecialMicroActive] or u[refbPrimaryBuilder] or u:IsPaused() or u:IsUnitState('Attached')
+            or not u:IsIdleState() or u:GetCommandQueue()[1]
+            or not LandDuel(u:GetAIBrain(),M28Team,M28Map,M28Overseer,true) then return ok end
+        M28Orders.IssueTrackedClearCommands(u)
+        return false
+    end
+end
+
+-- Run after ordinary construction, expansion, salvage, and movement.
+-- Only the allocator's remaining spare workers can assist. Keep spare
+-- status so they can take a higher priority assignment on the next pass.
+do
+    local LandDuel = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandDuel
+    local BuildReach = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').BuildReach
+    local workers = M28UnitInfo.refCategoryEngineer * categories.LAND
+        - categories.COMMAND - categories.SUBCOMMANDER - categories.POD - categories.EXPERIMENTAL
+    local factories = M28UnitInfo.refCategoryLandFactory + M28UnitInfo.refCategoryAirFactory
+    local resources = M28UnitInfo.refCategoryMex + M28UnitInfo.refCategoryPower + categories.HYDROCARBON
+    local projects = factories + resources + M28UnitInfo.refCategoryMassFab + M28UnitInfo.refCategoryMassStorage
+    local function eligible(u,brain,now)
+        return M28UnitInfo.IsUnitValid(u) and u:GetAIBrain()==brain and not u[refiAssignedAction]
+            and not u[refbPrimaryBuilder] and not u[M28UnitInfo.refbSpecialMicroActive]
+            and not u[refiPlateauAndZoneTravelingBeforeTempReclaimOrder]
+            and now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -10)>6
+            and (M28Orders.bDontConsiderCombinedArmy or u.M28Active) and EntityCategoryContains(workers,u.UnitId)
+            and u:GetFractionComplete()==1 and not u:IsPaused() and u:IsIdleState() and not u:IsUnitState('Attached')
+            and not u:IsUnitState('Capturing') and not u:GetFocusUnit() and not u:GetCommandQueue()[1]
+    end
+
+    local function project(brain,u,team,allowFactory)
+        local origin=u:GetPosition()
+        if M28Conditions.IsTargetNearActiveNukeTarget(origin,team,65)
+            or NemesisBuilderExposed(brain,origin,40,22,4) then return end
+        local best,cost,action
+        for _,t in brain:GetUnitsAroundPoint(projects,origin,36,'Ally') do
+            if M28UnitInfo.IsUnitValid(t) and t:GetAIBrain()==brain and not t:IsPaused()
+                and not t[refbDontIncludeAsPartCompleteBuildingForConstruction] and not t:IsUnitState('Reclaiming') then
+                local rank,job
+                if t:GetFractionComplete()<1 then
+                    rank,job = 1,refActionRepairUnit
+                elseif t:IsUnitState('Upgrading') then
+                    rank,job = 2,refActionAssistUpgrade
+                elseif allowFactory and t:IsUnitState('Building') and EntityCategoryContains(factories,t.UnitId) then
+                    local product=t:GetFocusUnit()
+                    if M28UnitInfo.IsUnitValid(product) and product:GetFractionComplete()<1
+                        and not EntityCategoryContains(categories.ENGINEER+categories.SCOUT,product.UnitId) then
+                        rank=3
+                        job=EntityCategoryContains(M28UnitInfo.refCategoryLandFactory,t.UnitId)
+                            and refActionAssistLandFactory or refActionAssistAirFactory
+                    end
+                end
+                if job then
+                    local target=t:GetPosition()
+                    local guards=table.getn(t:GetGuards() or {})
+                    local dist=M28Utilities.GetDistanceBetweenPositions(origin,target)
+                    local score=rank*20+dist+10*guards
+                    if guards<3 and (not cost or score<cost) and M28Conditions.IsLocationInPlayableArea(target)
+                        and not M28Conditions.IsTargetNearActiveNukeTarget(target,team,65)
+                        and not NemesisBuilderExposed(brain,target,40,22,4)
+                        and (dist <= (BuildReach(u,t.UnitId) or 0)
+                            or NavUtils.CanPathTo(M28UnitInfo.GetUnitPathingType(u),origin,target)) then
+                        best,cost,action=t,score,job
+                    end
+                end
+            end
+        end
+        if not best then return end
+        local repair = action==refActionRepairUnit
+        local issue=repair and M28Orders.IssueTrackedRepair or M28Orders.IssueTrackedGuard
+        issue(u,best,false,'NemAssist',false)
+        local list=u[M28Orders.reftiLastOrders]
+        local first=list and list[1]
+        if first and first[M28Orders.subrefoOrderUnitTarget]==best and u:GetCommandQueue()[1]
+            and first[M28Orders.subrefiOrderType]==(repair and M28Orders.refiOrderIssueRepair or M28Orders.refiOrderIssueGuard) then
+            TrackEngineerAction(u,action,false,100,nil,nil,true)
+            return true
+        end
+    end
+
+    local report=UpdateSpareEngineerNumber
+    UpdateSpareEngineerNumber=function(state,spares)
+        report(state,spares)
+        if state.NemesisReviewSpare then state.NemesisReviewSpare=spares end
+    end
+    local allocate=ConsiderLandOrWaterZoneEngineerAssignment
+    ConsiderLandOrWaterZoneEngineerAssignment=function(data,state,team,plateau,zone,engineers,water)
+        local now=GetGameTimeSeconds()
+        local brain=not water and now>=600 and engineers and engineers[1] and engineers[1]:GetAIBrain()
+        if not brain or not brain.NemesisAI or brain.M28Team~=team or now<(state.NemesisAssistCheck or 0)
+            or data[M28Map.subrefbPacifistArea] or state[M28Map.subrefLZbSharedHumanBase]
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ] or (state[M28Map.refiEnemyAirToGroundThreat] or 0)>0
+            or not LandDuel(brain,M28Team,M28Map,M28Overseer,true) then
+            return allocate(data,state,team,plateau,zone,engineers,water)
+        end
+        state.NemesisAssistCheck=now+4
+        state.NemesisReviewSpare=true
+        allocate(data,state,team,plateau,zone,engineers,water)
+        local spares=state.NemesisReviewSpare
+        state.NemesisReviewSpare=nil
+        if type(spares)~='table' then return end
+        local mass=brain:GetEconomyStored('MASS')
+        local energy=brain:GetEconomyStored('ENERGY')
+        if mass<350 or energy<1700 or mass+brain:GetEconomyTrend('MASS')*30<150
+            or energy+brain:GetEconomyTrend('ENERGY')*30<750 then return end
+        local production=mass>800 and energy>3000 and not brain[M28Overseer.refbCloseToUnitCap]
+        local budget=3
+        for tech=3,1,-1 do
+            for _,u in spares[tech] or {} do
+                if eligible(u,brain,now) then
+                    project(brain,u,team,production)
+                    budget=budget-1
+                    if budget==0 then return end
+                end
+            end
+        end
+    end
+end
+
+-- Only idle workers at the recovery point can service a damaged hull.
+-- Keep the actual order handle so emergency reassignment always wins.
+do
+    local function valid(u)
+        return M28UnitInfo.IsUnitValid(u) and not u:BeenDestroyed()
+    end
+    local function head(worker)
+        local list = worker[M28Orders.reftiLastOrders]
+        return list and list[1]
+    end
+    local function owns(brain,r)
+        return valid(r.worker) and r.worker:GetAIBrain() == brain and head(r.worker) == r.order
+            and r.worker[refiAssignedAction] == r.action
+            and (M28Orders.bDontConsiderCombinedArmy or r.worker.M28Active)
+    end
+    function NemesisReleaseCrew(brain,job)
+        for _,r in job.crew or {} do
+            if owns(brain,r) then
+                M28Orders.IssueTrackedClearCommands(r.worker)
+                ClearEngineerTracking(r.worker)
+            end
+        end
+        job.crew = nil
+    end
+    local function assign(brain,u,job,worker,recycle)
+        local action = recycle and refActionReclaimFriendlyUnit or refActionRepairUnit
+        local orderType = recycle and M28Orders.refiOrderIssueReclaim or M28Orders.refiOrderIssueRepair
+        local before = head(worker)
+        if recycle then M28Orders.IssueTrackedReclaim(worker,u,false,'NemSalvageHull',false,true)
+        else M28Orders.IssueTrackedRepair(worker,u,false,'NemRepairHull',false) end
+        local order = head(worker)
+        if order and order ~= before and order[M28Orders.subrefiOrderType] == orderType
+            and order[M28Orders.subrefoOrderUnitTarget] == u and worker:GetCommandQueue()[1] then
+            TrackEngineerAction(worker,action,false,1)
+            M28Micro.TrackTemporaryUnitMicro(worker,6,nil,true)
+            table.insert(job.crew,{worker=worker,order=order,action=action})
+            return true
+        end
+    end
+
+    local function crew(brain,u)
+        local candidates = {}
+        local category = M28UnitInfo.refCategoryEngineer * categories.LAND * (categories.TECH2 + categories.TECH3)
+            - categories.EXPERIMENTAL - categories.POD
+        for _,worker in brain:GetUnitsAroundPoint(category,u:GetPosition(),36,'Ally') do
+            if valid(worker) and worker:GetAIBrain()==brain and worker:GetFractionComplete()==1
+                and (M28Orders.bDontConsiderCombinedArmy or worker.M28Active)
+                and not worker[refbPrimaryBuilder] and not worker[M28UnitInfo.refbSpecialMicroActive]
+                and (not worker[refiAssignedAction] or worker[refbHasSpareAction])
+                and not worker:IsPaused() and not worker:IsUnitState('Attached')
+                and worker:IsIdleState() and not worker:GetCommandQueue()[1]
+                and M28Utilities.IsTableEmpty(worker[reftQueuedBuildings])
+                and worker:GetHealth() >= worker:GetMaxHealth()*0.9 then
+                local gap = M28Utilities.GetDistanceBetweenPositions(worker:GetPosition(),u:GetPosition())
+                local rate = worker:GetBuildRate()
+                if rate > 0 and (gap <= 7 or worker:CanPathTo(u:GetPosition())) then
+                    table.insert(candidates,{unit=worker,rate=rate,gap=gap})
+                    if table.getn(candidates)>=12 then break end
+                end
+            end
+        end
+        table.sort(candidates,function(a,b)
+            if a.rate ~= b.rate then return a.rate>b.rate end
+            if a.gap ~= b.gap then return a.gap<b.gap end
+            return a.unit:GetEntityId()<b.unit:GetEntityId()
+        end)
+        return candidates
+    end
+
+    local function shortage(brain)
+        return brain:GetEconomyStoredRatio('MASS') <= 0.1 and brain:GetEconomyTrend('MASS') <= 0
+            and brain:GetEconomyRequested('MASS') > brain:GetEconomyIncome('MASS')*1.15
+            and M28Team.tTeamData[brain.M28Team][M28Team.subrefbTeamIsStallingMass]
+            and brain:GetCurrentUnits(M28UnitInfo.refCategoryParagon) == 0
+    end
+
+    -- The native unit-reclaim task creates the intact wreck without firing
+    -- SpiderDeath. Reserve it for an otherwise unaffordable, critical hull.
+    local function canRecycle(brain,u,job,now)
+        if u.UnitId ~= 'url0402' or not job.shortage or not shortage(brain)
+            or now-job.arrived<5 or now-(u.NemesisHullHit or 0)<6 or job.repaired
+            or u:GetHealth()>u:GetMaxHealth()*0.08 or not u:IsIdleState()
+            or not u:GetBlueprint().CategoriesHash.RECLAIMABLE
+            or not M28Utilities.IsTableEmpty(u.Repairers) or not M28Utilities.IsTableEmpty(u:GetGuards())
+            or not M28Utilities.IsTableEmpty(u[reftUnitsReclaimingUs]) then return false end
+        local _,state = M28Map.GetLandOrWaterZoneData(u:GetPosition(),true,brain.M28Team)
+        return state and state[M28Map.subrefLZbCoreBase] and not state[M28Map.subrefbEnemiesInThisOrAdjacentLZ]
+            and (brain.NemesisScreenUntil or 0) <= now
+    end
+
+    function NemesisServiceExperimental(brain,u,job,now)
+        if job.phase=='salvage' then return end
+        job.crew = job.crew or {}
+        for i=table.getn(job.crew),1,-1 do
+            if not owns(brain,job.crew[i]) then table.remove(job.crew,i) end
+        end
+        if shortage(brain) then
+            if canRecycle(brain,u,job,now) and not job.attempted then
+                local ready = {}
+                for _,c in crew(brain,u) do
+                    if c.gap<=14 and c.rate>=30 and c.unit:GetReclaimCosts(u)<=850 then table.insert(ready,c.unit) end
+                end
+                if ready[4] then
+                    job.attempted=true
+                    for i=1,math.min(6,table.getn(ready)) do assign(brain,u,job,ready[i],true) end
+                    if table.getn(job.crew)>=4 then
+                        job.phase,job.stop='salvage',now+30
+                    else NemesisReleaseCrew(brain,job) end
+                end
+            end
+            job.shortage=true
+            return
+        end
+        job.shortage=false
+        if brain:GetEconomyStoredRatio('ENERGY')<0.5 or brain:GetEconomyStoredRatio('MASS')<0.30
+            or M28Team.tTeamData[brain.M28Team][M28Team.subrefbTeamIsStallingEnergy] then return end
+        local economy = u:GetBlueprint().Economy
+        local count = table.getn(job.crew)
+        if count>=4 then return end
+        local budget = brain:GetEconomyStored('MASS')*0.035 + brain:GetEconomyTrend('MASS')*10
+        for _,c in crew(brain,u) do
+            local cost = c.rate*0.75*economy.BuildCostMass/math.max(1,economy.BuildTime)
+            if cost<=budget and assign(brain,u,job,c.unit,false) then
+                job.repaired=true
+                budget=budget-cost
+                if table.getn(job.crew)>=4 then break end
+            end
+        end
+    end
+
+    function NemesisCrewSafe(brain,u,job,now)
+        for _,r in job.crew or {} do
+            if owns(brain,r) and (not r.worker[M28UnitInfo.refbSpecialMicroActive]
+                or (r.worker[M28UnitInfo.refbLowerPriorityMicroActive]
+                    and (r.worker[M28UnitInfo.refiGameTimeToResetMicroActive] or 0) <= now+2)) then
+                M28Micro.TrackTemporaryUnitMicro(r.worker,6,nil,true)
+            end
+        end
+        if job.phase=='salvage' then
+            if now>=job.stop or (u.NemesisHullHit or 0)>job.arrived or (brain.NemesisScreenUntil or 0)>now
+                or not M28Utilities.IsTableEmpty(u.Repairers) or not M28Utilities.IsTableEmpty(u:GetGuards())
+                or brain:GetEconomyStoredRatio('MASS')>=0.30
+                or brain:GetCurrentUnits(M28UnitInfo.refCategoryParagon)>0 then return false end
+            local count=0
+            for _,r in job.crew do
+                if owns(brain,r) and not r.worker:IsPaused() and r.worker:GetCommandQueue()[1] then count=count+1 end
+            end
+            return count>=3
+        elseif job.crew and job.crew[1] and (brain:GetEconomyStoredRatio('ENERGY')<0.25
+            or brain:GetEconomyStoredRatio('MASS')<0.12) then
+            NemesisReleaseCrew(brain,job)
+        end
+        return true
+    end
+end

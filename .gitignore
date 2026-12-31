@@ -1,0 +1,32 @@
+# Publish only source, build tooling and tests.
+/*
+!/.gitignore
+!/README.md
+!/assemble.py
+!/audit.py
+!/test_build.py
+!/runtime-files.txt
+!/source/
+!/parts/
+!/tests/
+!/ui-test/
+
+# Never ship local builds, artifacts, logs or machine settings.
+**/__pycache__/
+**/.venv/
+**/.env*
+**/.idea/
+**/.vscode/
+**/evidence/
+**/runs/
+**/build/
+**/.assemble-*/
+*.py[cod]
+*.log
+*.out
+*.bak
+*.tmp
+*.zip
+*.tar*
+*.SCFAReplay
+*.scfareplay

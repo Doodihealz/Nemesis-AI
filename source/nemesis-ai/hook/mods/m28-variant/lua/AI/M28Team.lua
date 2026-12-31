@@ -1,0 +1,79 @@
+
+do
+    -- This is the existing start-of-game strategy thread. On a reachable
+    -- land front a lone adaptive player cannot trade its only factory for
+    -- one early bomber. Keep explicit Air, Navy and other styles intact.
+    local choose = ConsiderSpecialStrategyAssignment
+    ConsiderSpecialStrategyAssignment = function(team)
+        choose(team)
+        local data = tTeamData[team]
+        if not data or M28Map.bIsCampaignMap or M28Overseer.bNoRushActive or M28Overseer.bPacifistModeActive then return end
+        local players = data[subreftoFriendlyHumanAndAIBrains]
+        if not players or not players[1] or players[2] or table.getn(data[subreftoEnemyBrains]) < 2 then return end
+        local brain = players[1]
+        if not brain.NemesisAI or brain.NemesisPersonality ~= 'nemesisai' or brain.Human
+            or not brain[M28Map.refbCanPathToEnemyBaseWithLand]
+            or M28UnitInfo.IsUnitRestricted('ueb0101', brain:GetArmyIndex()) then return end
+        -- Measure both playable axes. On a long map even nearby rivals
+        -- can have a large, open flank that needs the normal expansion plan.
+        local area = M28Map.rMapPlayableArea
+        local width = area and area[3] - area[1] or ScenarioInfo.size[1]
+        local depth = area and area[4] - area[2] or ScenarioInfo.size[2]
+        local compact = width > 0 and depth > 0 and math.max(width, depth) <= 512
+        brain.NemesisCloseFront = compact and (brain[M28Overseer.refiDistanceToNearestEnemyBase] or 9999) < 180
+        if not compact then return end
+        brain[M28Overseer.refbFirstBomber] = false
+        local land, rush = M28Overseer.refbPrioritiseLand, M28Overseer.refbPrioritiseLowTech
+        local oldLand, oldRush = brain[land], brain[rush]
+        brain[land], brain[rush] = true, true
+        -- Release the opening bias once initial land production is established.
+        WaitTicks(1500)
+        if not brain:IsDefeated() then brain[land], brain[rush] = oldLand, oldRush end
+    end
+end
+
+-- Defeat settlement is the sole caller. A living army keeps its entire reserve.
+-- Debit first. Remastered credits the recipient on the next economy tick.
+do
+    local inherited=GiveAllResourcesToAllies
+    local pending, atTick = {}, -1
+    local function room(b,key,stat)
+        local capacity=b:GetArmyStat(stat,0).Value
+        local committed=pending[b]
+        return math.max(0,capacity-b:GetEconomyStored(key)-(committed and committed[key] or 0))
+    end
+    local function distribute(donor, roster, key, stat)
+        local available=donor:GetEconomyStored(key)
+        for _,slot in roster do
+            if available<=0 then return end
+            local recipient,capacity=nil,0
+            for _,ally in roster do
+                if ally~=donor and not ally.M28IsDefeated and not (ally.IsDefeated and ally:IsDefeated())
+                    and (ally.M28AI or ScenarioInfo.Options.M28Teammate==1) then
+                    local space=room(ally,key,stat)
+                    if space>capacity then recipient,capacity=ally,space end
+                end
+            end
+            if not recipient then return end
+            local take=math.min(available,capacity)
+            local paid=donor:TakeResource(key,take)
+            if not paid or paid<=0 then return end
+            recipient:GiveResource(key,paid)
+            pending[recipient]=pending[recipient] or {}
+            pending[recipient][key]=(pending[recipient][key] or 0)+paid
+            if paid<take or paid>=available then return end
+            available=math.min(available-paid,donor:GetEconomyStored(key))
+        end
+    end
+    GiveAllResourcesToAllies=function(donor)
+        if not donor.NemesisAI or donor.Human then return inherited(donor) end
+        if not donor.M28IsDefeated then return end
+        local data=tTeamData[donor.M28Team]
+        local allies=data and data[subreftoFriendlyHumanAndAIBrains]
+        if not allies then return end
+        local tick=GetGameTick()
+        if tick~=atTick then atTick,pending=tick,{} end
+        distribute(donor,allies,'MASS','Economy_MaxStorage_Mass')
+        distribute(donor,allies,'ENERGY','Economy_MaxStorage_Energy')
+    end
+end
