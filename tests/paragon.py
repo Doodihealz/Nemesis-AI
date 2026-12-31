@@ -87,6 +87,188 @@ print('Passed Paragon spacing, origin bounds, template restoration, queues and d
 """
 execute(setup,source[sites:cap],cases)
 
+# These two guards cover failures seen during the post-Paragon surge.
+watch = source[source.index('-- Rapid reassignment can leave'):sites]
+execute(setup+"""
+function HaveSameTargetAndNotStartedBuilding() return true end
+""",watch,"""
+assert(not HaveSameTargetAndNotStartedBuilding(u,6,1,'',{}))
+assert(HaveSameTargetAndNotStartedBuilding(u,6,1,'uab1101',pos(0)))
+b.NemesisAI=false
+assert(HaveSameTargetAndNotStartedBuilding(u,6,1,'',{}))
+""")
+team = (mod/'hook/mods/m28-variant/lua/AI/M28Team.lua').read_text()
+zone = team.index('-- A shore crossing')
+subprocess.run([os.environ['VM'],'/dev/stdin'],input=setup+"""
+function AddUnitToLandZoneForBrain(observer,unit,plateau,z,air) return z end
+M28Map.tAllPlateaus={[124]={subrefPlateauLandZones={[1]={subrefLZTeamData={}}}}}
+M28UnitInfo.reftLastKnownPositionByTeam='seen'
+u.seen={[2]=pos(22)}
+function u:GetPosition() error('live position read') end
+function M28Map.GetClosestPlateauOrZeroAndZoneToPosition(p)
+    assert(p==u.seen[2])
+    return 124,1
+end
+"""+team[zone:team.index('\nend\n',zone)+5]+"""
+local observer={M28Team=2}
+assert(AddUnitToLandZoneForBrain(observer,u,124,7,false)==1)
+assert(AddUnitToLandZoneForBrain(observer,u,124,7,true)==7)
+b.NemesisAI=false
+assert(AddUnitToLandZoneForBrain(observer,u,124,7,false)==7)
+b.NemesisAI=true
+u.seen=nil
+assert(AddUnitToLandZoneForBrain(observer,u,124,7,false)==7)
+print('Passed stale order and shoreline registration checks')
+""",text=True,check=True)
+
+priority = r"""
+M28Overseer={bNoRushActive=false,bPacifistModeActive=false,refbCloseToUnitCap="refbCloseToUnitCap"}
+M28Map.bIsCampaignMap=false
+M28Economy=refs()
+M28Map.rMapPlayableArea={8,4,1032,1028}
+M28UnitInfo.refFactionAeon=2
+M28Utilities.IsTableEmpty=function(t) return not t or next(t)==nil end
+ArmyBrains={b}
+__blueprints={xab1401={Economy={BuildTime=325000,BuildCostMass=250200,BuildCostEnergy=7506000}}}
+state.reftiClosestFriendlyM28BrainIndex=1
+b.NemesisPersonality='nemesisai'
+b.refiGrossMassBaseIncome=40
+local now,faction,blocked,busy=1800,2,false,false
+local demand={MASS=10,ENERGY=1000}
+local income={MASS=40,ENERGY=2000}
+local stored={MASS=0.8,ENERGY=0.8}
+local roster=M28Team.tTeamData[1].subreftoFriendlyActiveM28Brains
+function GetGameTimeSeconds() return now end
+function b:GetFactionIndex() return faction end
+function b:GetArmyIndex() return 1 end
+function b:GetEconomyIncome(r) return income[r] end
+function b:GetEconomyStoredRatio(r) return stored[r] end
+function b:GetEconomyRequested(r) return demand[r] end
+function u:CanBuild(id) return id=='xab1401' end
+function M28UnitInfo.IsUnitRestricted() return blocked end
+function M28UnitInfo.GetUnitFaction() return 2 end
+function M28Conditions.HaveActiveGameEnderTemplateLogic() return busy end
+local function request()
+    now=now+5
+    return NemesisParagonBudget(1,{},state,1,workers)
+end
+assert(request()==233)
+assert(not NemesisParagonBudget(1,{},state,1,workers))
+for _,span in {{512,512},{1024,512},{512,2048},{1023,1024}} do
+    M28Map.rMapPlayableArea={0,0,span[1],span[2]}
+    assert(not request())
+end
+M28Map.rMapPlayableArea={0,0,2048,2048}
+assert(request()==233)
+demand.MASS=35
+assert(request()==51)
+demand.MASS=10
+demand.ENERGY=1500
+assert(not request())
+demand.ENERGY=1000
+b.refiGrossMassBaseIncome=18
+assert(not request()) -- one tick of reclaim
+b.refiGrossMassBaseIncome=40
+for _,o in {{b,'Human'},{b,'NemesisFallback'},{b,'refbCloseToUnitCap'},
+    {b,'refbBuiltParagon'},{state,'subrefLZbSharedHumanBase'},{state,'subrefbEnemiesInThisOrAdjacentLZ'},
+    {M28Overseer,'bNoRushActive'},{M28Map,'bIsCampaignMap'},{M28Team.tTeamData[1],'subrefbTeamIsStallingEnergy'}} do
+    local old=o[1][o[2]]
+    o[1][o[2]]=true
+    assert(not request(),o[2])
+    o[1][o[2]]=old
+end
+for _,f in {1,3,4} do faction=f assert(not request()) end
+faction=2
+b.NemesisSMDPlan={threat=3,ready=2}
+assert(not request())
+b.NemesisSMDPlan.ready=3
+assert(request())
+blocked=true
+assert(not request())
+blocked=false
+busy=true
+assert(not request())
+busy=false
+roster[2]={NemesisAI=false}
+assert(not request())
+roster[2]=nil
+workers[2]={GetAIBrain=function() return {} end,M28Active=true}
+assert(not request())
+workers[2]=nil
+u.queue={{1,'xab1401',pos(99)}}
+assert(not request())
+u.queue=nil
+local site={fraction=0.3,GetPosition=function()return pos(10)end}
+function site:GetFractionComplete() return self.fraction end
+function site:IsPaused() return self.paused end
+generators[1]=site
+local bp,target=request()
+assert(bp==233 and target==site)
+site.paused=true
+assert(not request())
+site.paused=false
+site.fraction=1
+assert(not request())
+generators[1]=nil
+assert(request()==233)
+print('Passed first Paragon priority, spending, defense, ownership and project checks')
+"""
+execute(setup,source[sites:cap],priority)
+
+# A Czar request must never change a simultaneous ordinary project.
+begin = source.index('    local yolonaZone')
+finish = source.index('    local function FirstBattery',begin)
+surge = """
+local healthy,restricted=true,false
+local requests={}
+local online=function()return healthy end
+local now=1800
+function GetGameTimeSeconds() return now end
+M28UnitInfo.refFactionAeon=2
+M28UnitInfo.GetUnitFaction=function()return 2 end
+M28UnitInfo.IsUnitRestricted=function()return restricted end
+M28Overseer={}
+M28Map.refbCanPathToEnemyBaseWithLand='path'
+b.path=true
+b.NemesisNextSiege=9999
+function b:GetArmyIndex()return 1 end
+function u:CanBuild(id)return id=='uaa0310' end
+refActionBuildAirExperimental='air'
+refActionBuildLandExperimental='land'
+refActionBuildGameEnder='ender'
+function GetCategoryToBuildOrAssistFromAction()return 'ordinary' end
+local function assign(action,tech,bp,target,skip,add,priority,data,zone)
+    local category,faction=GetCategoryToBuildOrAssistFromAction(action,tech,b,nil,data,zone)
+    assert(GetCategoryToBuildOrAssistFromAction(action,tech,b,nil,data,{})=='ordinary')
+    table.insert(requests,{category,faction,bp})
+end
+"""
+checks = """
+local function run()
+    now=now+3
+    requests={}
+    ParagonSurge(b,1,{},state,1,1,1,{[3]={u}},{})
+    assert(GetCategoryToBuildOrAssistFromAction('air',3,b,nil,{},state)=='ordinary')
+    return requests[1] and requests[1][1]
+end
+assert(run()=='uaa0310' and requests[1][2]==2 and requests[1][3]>240)
+assert(requests[2][1]=='ordinary')
+b.path=false
+assert(run()=='uaa0310' and not requests[2])
+restricted=true
+assert(run()=='ordinary')
+restricted=false
+healthy=false
+assert(not run())
+healthy=true
+b.NemesisSMDPlan={threat=3,ready=1}
+assert(not run())
+b.NemesisSMDPlan.ready=3
+assert(run()=='uaa0310')
+print('Passed post-Paragon Czar preference, scope, fallback and defense checks')
+"""
+execute(setup+surge,source[begin:finish],checks)
+
 setup=r'''
 local category={}
 setmetatable(category,{__add=function() return category end,__sub=function() return category end,__mul=function() return category end})

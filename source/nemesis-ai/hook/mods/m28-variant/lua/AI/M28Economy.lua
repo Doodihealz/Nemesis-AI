@@ -50,7 +50,13 @@ do
     -- Refuse before a queue is cleared or the HQ tracker is incremented.
     local upgrade=UpgradeUnit
     UpgradeUnit=function(unit,track,wait)
-        if not M28Orders.NemesisHoldTech3(unit) then return upgrade(unit,track,wait) end
+        if M28Orders.NemesisHoldTech3(unit) then return end
+        -- A Paragon can finish the last radar or shield tier while another
+        -- upgrade is still pending. Never requeue the empty upgrade ID.
+        if M28UnitInfo.IsUnitValid(unit) and unit:GetAIBrain().NemesisAI
+            and not EntityCategoryContains(M28UnitInfo.refCategoryFactory,unit.UnitId)
+            and unit:GetBlueprint().General.UpgradesTo == '' then return end
+        return upgrade(unit,track,wait)
     end
 end
 

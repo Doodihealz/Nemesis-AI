@@ -92,3 +92,28 @@ do
         distribute(donor,allies,'ENERGY','Economy_MaxStorage_Energy')
     end
 end
+
+-- A shore crossing can combine a new plateau with an old zone for
+-- a Nemesis engineer. Reconcile only an invalid pair, using the observing
+-- team's recorded position so this cannot expose a hidden unit.
+do
+    local register = AddUnitToLandZoneForBrain
+    AddUnitToLandZoneForBrain = function(brain, unit, plateau, zone, air)
+        if not air and plateau and plateau > 0 then
+            local lands = M28Map.tAllPlateaus[plateau][M28Map.subrefPlateauLandZones]
+            local cell = lands[zone]
+            if not (cell and cell[M28Map.subrefLZTeamData]) and M28UnitInfo.IsUnitValid(unit)
+                and unit:GetAIBrain().NemesisAI then
+                local known = unit[M28UnitInfo.reftLastKnownPositionByTeam]
+                local pos = known and known[brain.M28Team]
+                if pos then
+                    local p,z = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(pos)
+                    if p == plateau and z and lands[z] and lands[z][M28Map.subrefLZTeamData] then
+                        zone = z
+                    end
+                end
+            end
+        end
+        return register(brain, unit, plateau, zone, air)
+    end
+end

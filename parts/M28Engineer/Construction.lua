@@ -355,9 +355,15 @@ do
 
     -- Scope the choice to this one normal allocator call. Other requests
     -- still use the original experimental and game-ender policies.
-    local yolonaZone, batteryZone
+    local yolonaZone, batteryZone, paragonZone, czarZone
     local chooseProject = GetCategoryToBuildOrAssistFromAction
     GetCategoryToBuildOrAssistFromAction = function(action, tech, brain, factions, data, state, plateau, zone)
+        if czarZone and state == czarZone and action == refActionBuildAirExperimental then
+            return categories.uaa0310, M28UnitInfo.refFactionAeon
+        end
+        if paragonZone and state == paragonZone and action == refActionBuildGameEnder then
+            return categories.xab1401, M28UnitInfo.refFactionAeon
+        end
         if batteryZone and state == batteryZone and action == refActionBuildGameEnder then
             return categories.xsb2302, M28UnitInfo.refFactionSeraphim
         end
@@ -492,12 +498,47 @@ do
             if not M28UnitInfo.IsUnitValid(engineer) or engineer:GetAIBrain() ~= owner
                 or not (M28Orders.bDontConsiderCombinedArmy or engineer.M28Active) then return end
         end
+        local defense = owner.NemesisSMDPlan
+        if defense and defense.threat > defense.ready then return end
         local aeon = M28UnitInfo.refFactionAeon
         local function request(action,bp)
             if available[3] and available[3][1] then
                 assign(action,3,bp,nil,true,false,priority,data,state,team,plateau,zone,
                     available,assigned,false,aeon)
             end
+        end
+        -- A bare Paragon must not wait for the entire flight to finish.
+        -- Give its first shield a builder before committing the air crew.
+        if now >= (state.NemesisCoverParagon or 0) then
+            state.NemesisCoverParagon = now+45
+            for _,p in owner:GetListOfUnits(categories.xab1401,false,true) do
+                if M28UnitInfo.IsUnitValid(p) and p:GetFractionComplete() == 1
+                    and not p[refbActiveUnitShieldingThread]
+                    and M28Utilities.IsTableEmpty(p[M28Building.reftoShieldsProvidingCoverage]) then
+                    local _,home = M28Map.GetLandOrWaterZoneData(p:GetPosition(),true,team)
+                    if home == state then
+                        assign(refActionBuildShield,3,30,p,true,false,priority,data,state,team,plateau,zone,
+                            available,assigned,false)
+                        if not available[3][1] then return end
+                        break
+                    end
+                end
+            end
+        end
+        -- Completed mobile experimentals already repeat on their original
+        -- pad. Give the Czar first pick of the crew and keep assisting it.
+        local lead = available[3][table.getn(available[3])]
+        local czar = categories.uaa0310 and lead and M28UnitInfo.GetUnitFaction(lead) == aeon
+            and lead:CanBuild('uaa0310') and not M28UnitInfo.IsUnitRestricted('uaa0310',owner:GetArmyIndex())
+        if czar then
+            local before = table.getn(available[3])
+            czarZone = state
+            request(refActionBuildAirExperimental,720)
+            czarZone = nil
+            -- A large pad remains vulnerable until the engineer arrives.
+            -- Avoid starting a second mobile project over the reservation.
+            if table.getn(available[3]) < before then state.NemesisCzarUntil = now+25 end
+            if not available[3][1] then return end
         end
         local teamData = M28Team.tTeamData[team]
         if now >= (owner.NemesisNextSiege or 0) and not teamData[M28Team.refbUnableToBuildArtiOrGameEnders]
@@ -520,10 +561,11 @@ do
                 end
             end
         end
+        if czar and now < (state.NemesisCzarUntil or 0) then return end
         if owner[M28Map.refbCanPathToEnemyBaseWithLand] then
             request(refActionBuildLandExperimental,240)
-            request(refActionBuildAirExperimental,120)
-        else
+            if not czar then request(refActionBuildAirExperimental,120) end
+        elseif not czar then
             request(refActionBuildAirExperimental,240)
         end
     end
@@ -1262,6 +1304,16 @@ do
             and action ~= refActionBuildSMD and action ~= refActionAssistSMD and action ~= refActionBuildShield
             and action ~= refActionBuildSecondShield and action ~= refActionAssistShield
             and (state.NemesisSurgeCheck or 0) <= GetGameTimeSeconds() then
+            local power,project = NemesisParagonBudget(action, data, state, team, available[3])
+            if project then
+                assign(refActionRepairUnit, 3, power, project, true, false, priority,
+                    data, state, team, plateau, zone, available, assigned, false, nil, true)
+            elseif power then
+                paragonZone = state
+                assign(refActionBuildGameEnder, 3, power, nil, true, false, priority,
+                    data, state, team, plateau, zone, available, assigned, false, M28UnitInfo.refFactionAeon, true)
+                paragonZone = nil
+            end
             ParagonSurge(ArmyBrains[state[M28Map.reftiClosestFriendlyM28BrainIndex]],
                 priority,data,state,team,plateau,zone,available,assigned)
         end
