@@ -965,7 +965,7 @@ do
         local function consider(x, z, factories)
             local point = {x, GetSurfaceHeight(x,z), z}
             local d = distance(origin, point)
-            if d >= limit or (openingPower and d > reach) or not M28Conditions.IsLocationInPlayableArea(point) then return end
+            if d >= limit or not M28Conditions.IsLocationInPlayableArea(point) then return end
             if home and (not goal or distance(home,point) > 43 or
                 (x-home[1])*(goal[1]-home[1]) + (z-home[3])*(goal[3]-home[3]) > 12*distance(home,goal)) then return end
             local pl, cell = M28Map.GetPlateauAndLandZoneReferenceFromPosition(point)
@@ -984,7 +984,12 @@ do
             end
             for _, factory in factories do
                 local exit = factory.RollOffPoint
-                -- Leave the whole exit face clear while opening units are rolling off.
+                -- A rally change can switch the active X exit. Protect both
+                -- center lanes even when RollOffPoint is still unset.
+                if openingPower and M28UnitInfo.IsUnitValid(factory) then
+                    local center = factory:GetPosition()
+                    if math.abs(x-center[1]) <= 7 and math.abs(z-center[3]) < 2.5 then return end
+                end
                 if exit and exit[1] and exit[3] and distance(exit, point) < (openingPower and 4.5 or 3.5) then return end
             end
             if openingPower and M28Conditions.AreMobileLandUnitsInRect(Rect(x-1.5, z-1.5, x+1.5, z+1.5)) then return end
@@ -1000,9 +1005,12 @@ do
             targets = EntityCategoryFilterDown(M28UnitInfo.refCategoryHydro,
                 state[M28Map.subreftoLZOrWZAlliedUnits] or {})
         end
+        -- The generator can start alongside a factory already going up.
+        -- Hydro storage and artillery power still require a finished anchor.
+        local minProgress = openingPower and 0.05 or 1
         for _, target in targets do
             if M28UnitInfo.IsUnitValid(target) and target:GetAIBrain() == brain
-                and target:GetFractionComplete() == 1 and not target:IsUnitState('Upgrading') then
+                and target:GetFractionComplete() >= minProgress and not target:IsUnitState('Upgrading') then
                 local pos, shape = target:GetPosition(), target:GetBlueprint().Physics
                 local size = shape and shape.SkirtSizeX
                 local eligible
@@ -1029,7 +1037,7 @@ do
 
     -- Change only the location of an ordinary T1 generator that the
     -- opening already requested. Never call an expansion crew back home.
-    local function OpeningPowerSite(brain, builder, id, point, radius, adjacency)
+    local function OpeningPowerSite(brain, builder, id, point, radius)
         if not brain.NemesisAI or brain.NemesisPersonality ~= 'nemesisai' or brain.NemesisFallback
             or not EntityCategoryContains(M28UnitInfo.refCategoryT1Power, id)
             or __blueprints[id].Adjacency ~= 'T1PowerGeneratorAdjacencyBuffs'
@@ -1041,13 +1049,32 @@ do
             or not M28Utilities.IsTableEmpty(state[M28Map.subreftoAllNearbyEnemyT2ArtiUnits]) then return end
         local reach = BuildReach(builder, id)
         if not reach then return end
-        -- Keep commander adjacency requests and in-range builds intact.
-        -- On short fronts require the new site to be at least one unit
-        -- closer to the builder. Elsewhere allow up to 1.5 extra.
-        local planned = M28Utilities.GetDistanceBetweenPositions(origin, point)
-        if EntityCategoryContains(categories.COMMAND, builder.UnitId) and (adjacency or planned <= reach) then return end
-        local close = (brain[M28Overseer.refiDistanceToNearestEnemyBase] or 9999) < 320
-        local limit = math.min(radius, reach + 0.01, planned + (close and -1 or 1.5))
+        -- Leave the roll-off order alone when nearby generators already
+        -- crowd an engineer on a land factory pad.
+        if not EntityCategoryContains(categories.COMMAND, builder.UnitId) then
+            for _, factory in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryLandFactory, origin, 6, 'Ally') do
+                if M28UnitInfo.IsUnitValid(factory) then
+                    local pos = factory:GetPosition()
+                    if math.abs(origin[1]-pos[1]) < 4 and math.abs(origin[3]-pos[3]) < 4
+                        and brain:GetNumUnitsAroundPoint(M28UnitInfo.refCategoryT1Power, origin, 4, 'Ally') > 0 then return end
+                end
+            end
+        end
+        -- Native adjacency searches can return a generic fallback. Preserve
+        -- a real shared edge between the 2x2 generator and an 8x8 factory.
+        local production = M28UnitInfo.refCategoryLandFactory + M28UnitInfo.refCategoryAirFactory
+        for _, factory in brain:GetUnitsAroundPoint(production, point, 6, 'Ally') do
+            if M28UnitInfo.IsUnitValid(factory) and factory:GetAIBrain() == brain then
+                local pos = factory:GetPosition()
+                local dx, dz = math.abs(point[1]-pos[1]), math.abs(point[3]-pos[3])
+                if math.max(dx,dz) == 5 and math.min(dx,dz) <= 3 then
+                    local shape = factory:GetBlueprint().Physics
+                    if shape and shape.SkirtSizeX == 8 and shape.SkirtSizeZ == 8 then return end
+                end
+            end
+        end
+        -- Allow one short, pathable approach within the original search radius.
+        local limit = math.min(radius, reach + 1.75 + 0.01)
         if limit <= 0 then return end
         local _, site = PerimeterSite(brain, builder, data, state, limit, nil, id)
         return site
@@ -1640,7 +1667,7 @@ do
             and not queued and not neighbour and not blueprint and GetGameTimeSeconds() < 300
             and (action == refActionBuildPower or action == refActionBuildSecondPower
                 or (not action and EntityCategoryContains(categories.COMMAND, unit.UnitId))) then
-            point = OpeningPowerSite(brain, unit, id, point, radius, adjacency) or point
+            point = OpeningPowerSite(brain, unit, id, point, radius) or point
         end
         if id and point and EntityCategoryContains(M28UnitInfo.refCategoryMex,id) and NemesisMexUnsafe(brain,point) then return nil,nil end
         -- Spend the T1 defense budget on the Seeker line. Decline the

@@ -63,7 +63,7 @@ function plant:GetFractionComplete()return self.completion or 1 end
 function plant:IsUnitState()return self.upgrading end
 function engineer:IsUnitState()return false end
 function engineer:GetAIBrain()return b end
-function engineer:GetPosition()return {10,0,1} end
+function engineer:GetPosition()return self.pos or {10,0,1} end
 function engineer:CanPathTo()return not self.trapped end
 local assign
 """
@@ -183,6 +183,10 @@ function b:GetUnitsAroundPoint(c)
     assert(c==10)
     return factories
 end
+function b:GetNumUnitsAroundPoint(c,o,r)
+    assert(c==5 and o==engineer.pos and r==4)
+    return base.nearbyPower or 0
+end
 function BuildReach()return engineer.reach or 6 end
 __blueprints.tank.Adjacency='T1PowerGeneratorAdjacencyBuffs'
 engineer.UnitId='eng'
@@ -223,7 +227,8 @@ decline(base,'nuke',true)
 decline(base,'occupied',true)
 decline(base,'resources',true)
 decline(plant,'owner',{})
-decline(plant,'completion',0.9)
+decline(plant,'completion',0.04)
+plant.completion=0.05 assert(ordinary()~=fallback) plant.completion=nil
 decline(plant,'paused',true)
 decline(plant,'upgrading',true)
 decline(plant,'skirt',6)
@@ -236,28 +241,52 @@ owner=nil assert(ordinary()==fallback) owner=b
 queue[1]={[2]='tank',[3]=first,[5]=engineer}
 assert(key(ordinary())~=key(first))
 queue[1]=nil
-factories={{RollOffPoint={10,0,7}}}
+factories={plant}
+plant.RollOffPoint={10,0,7}
 local other=ordinary()
-assert(other==fallback or M28Utilities.GetDistanceBetweenPositions(other,{10,0,7})>=4.5)
+assert(other==fallback or M28Utilities.GetDistanceBetweenPositions(other,plant.RollOffPoint)>=4.5)
+plant.RollOffPoint=nil
+engineer.pos={8,0,10}
+assert(ordinary()~=fallback)
+decline(base,'nearbyPower',1)
+engineer.pos=nil
 factories={}
-decline(engineer,'reach',3)
+decline(engineer,'reach',2)
+-- Two in-range sites cost the same walk, even on a short front.
 fallback[1]=11
-assert(ordinary()==fallback)
+assert(ordinary()~=fallback)
 fallback[1]=15
 M28Overseer.refiDistanceToNearestEnemyBase='M28ODistToNearestEnemyBase'
 b.M28ODistToNearestEnemyBase=250
-assert(ordinary()==fallback)
-fallback[1]=17
 assert(ordinary()~=fallback)
 b.M28ODistToNearestEnemyBase=nil
-fallback[1]=15
+-- The commander can get a generic site even with adjacency requested.
 engineer.UnitId='acu'
+assert(pick(nil,1)~=fallback and pick(nil)~=fallback)
+fallback={13,0,5}
 assert(pick(nil,1)==fallback and pick(nil)==fallback)
-fallback[1]=19
-assert(pick(nil)~=fallback and pick(nil,1)==fallback)
+fallback={15,0,5}
+assert(pick(nil,1)~=fallback)
+fallback={15,0,1}
+engineer.reach=3
+assert(pick(nil,1)~=fallback)
+engineer.trapped=true assert(pick(nil,1)==fallback) engineer.trapped=false
+engineer.reach=2 assert(pick(nil,1)==fallback)
 engineer.UnitId='eng'
+engineer.reach=3 assert(ordinary()~=fallback)
+decline(engineer,'trapped',true)
 fallback[1]=29
 engineer.reach=18
+-- Preserve both possible roll-off lanes, even before a rally point exists.
+factories={plant}
+for i=1,12 do
+    local p=ordinary()
+    assert(p~=fallback and math.abs(p[3]-10)>=3)
+    blocked[key(p)]=true
+end
+assert(ordinary()==fallback)
+blocked={}
+factories={}
 for i=1,16 do
     local p=ordinary()
     assert(p~=fallback and not blocked[key(p)])
