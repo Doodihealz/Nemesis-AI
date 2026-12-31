@@ -289,3 +289,24 @@ function FighterCover(brain, teams, map, overseer, info, utilities)
     end
     return plan
 end
+
+-- Check optional starts against existing orders. Income, requests and trend
+-- are per tick, but blueprint work and build rate give a duration in seconds.
+-- Require a reserve through the next decision window or completion, whichever
+-- comes first. A positive surplus can fund work as it runs.
+function CanFundOptionalBuild(brain, builder, id, seconds, massReserve, energyReserve)
+    local bp = __blueprints[id]
+    local cost = bp and bp.Economy
+    local rate = builder:GetBuildRate()
+    if not cost or (cost.BuildTime or 0) <= 0 or (rate or 0) <= 0 then return false end
+    local duration = cost.BuildTime / rate
+    local window = math.min(seconds, duration)
+    local function funded(resource, price, reserve)
+        if not price or price < 0 then return false end
+        local net = math.min(brain:GetEconomyTrend(resource),
+            brain:GetEconomyIncome(resource) - brain:GetEconomyRequested(resource))
+        local drain = price / duration - 10 * net
+        return brain:GetEconomyStored(resource) >= reserve + math.max(0, drain) * window
+    end
+    return funded('MASS', cost.BuildCostMass, massReserve) and funded('ENERGY', cost.BuildCostEnergy, energyReserve)
+end

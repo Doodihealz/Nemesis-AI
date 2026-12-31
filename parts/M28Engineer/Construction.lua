@@ -1839,6 +1839,7 @@ do
     tiActionCategory[refActionBuildHive] = stations
     tiActionOrder[refActionBuildHive] = M28Orders.refiOrderIssueBuild
 
+    local canFund = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').CanFundOptionalBuild
     local function supportProduction(data, state, team, available, assigned)
         local brain = ArmyBrains[state[M28Map.reftiClosestFriendlyM28BrainIndex]]
         if not brain or not brain.NemesisAI or brain.M28Team ~= team then return end
@@ -1878,7 +1879,8 @@ do
                             local upgrade = bp.General.UpgradesTo
                             if income >= 6 and stored >= 700 and upgrade and __blueprints[upgrade]
                                 and not station:IsPaused() and not station:IsUnitState('Reclaiming')
-                                and station:CanBuild(upgrade) and not M28UnitInfo.IsUnitRestricted(upgrade, brain:GetArmyIndex()) then
+                                and station:CanBuild(upgrade) and not M28UnitInfo.IsUnitRestricted(upgrade, brain:GetArmyIndex())
+                                and canFund(brain, station, upgrade, 12, 100, 500) then
                                 M28Orders.IssueTrackedUpgrade(station, upgrade, false, 'NemStation')
                                 brain.NemesisStationAfter = now + 45
                                 return
@@ -1904,7 +1906,8 @@ do
                 if M28UnitInfo.IsUnitValid(builder) and builder:GetAIBrain() == brain
                     and EntityCategoryContains(reclaimers, builder.UnitId) and not builder:IsUnitState('Attached')
                     and not builder[M28UnitInfo.refbSpecialMicroActive] and not builder:IsPaused() and builder:CanBuild(id)
-                    and not M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex()) then
+                    and not M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex())
+                    and canFund(brain, builder, id, 12, 100, 500) then
                     local _, site = GetBlueprintAndLocationToBuild(brain, builder, refActionBuildHive, categories[id],
                         13, nil, target, false, nil, nil, false, data, state, nil, id)
                     if not site or M28Utilities.GetDistanceBetweenPositions(site, target) > 13 then return end

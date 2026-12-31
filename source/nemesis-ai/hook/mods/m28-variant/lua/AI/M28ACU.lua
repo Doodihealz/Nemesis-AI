@@ -80,6 +80,33 @@ do
     -- A distant hydro can take the first engineer a minute. On a connected
     -- duel front, give that time to the first factory or its successor.
     local LandDuel = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandDuel
+    -- A distant hydro can finish after the starting energy bank runs out.
+    -- Keep the engineer on it and use one commander build after the second
+    -- extractor. Shorter routes finish faster without this detour.
+    local function bridgeHydro(brain, acu)
+        if GetGameTimeSeconds() >= 65 or acu.NemesisHydroPower or brain.NemesisCloseFront
+            or not acu:IsIdleState() or acu:GetCommandQueue()[1]
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex) ~= 2
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryLandFactory) ~= 1
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryPower) > 0
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryHydro) > 0
+            or brain:GetEconomyStored('MASS') < 200 or brain:GetEconomyStored('ENERGY') < 1200
+            or not LandDuel(brain, M28Team, M28Map, M28Overseer, true) then return end
+        local home = M28Map.GetPlayerStartPosition(brain)
+        if M28Utilities.GetDistanceBetweenPositions(acu:GetPosition(), home) > 20 then return end
+        local data, state = M28Map.GetLandOrWaterZoneData(home, true, brain.M28Team)
+        if not state or not state[M28Map.subrefLZbCoreBase] or state[M28Map.subrefLZbSharedHumanBase]
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ] or data[M28Map.subrefbPacifistArea] then return end
+        local nearest = 91
+        for _, site in data[M28Map.subrefHydroLocations] or {} do
+            nearest = math.min(nearest, M28Utilities.GetTravelDistanceBetweenPositions(home, site, M28Map.refPathingTypeLand))
+        end
+        if nearest < 75 or nearest > 90 then return end
+        acu.NemesisHydroPower = true
+        ACUBuildUnit(brain, acu, M28UnitInfo.refCategoryT1Power, 16, 36, M28UnitInfo.refCategoryLandFactory)
+        return acu:GetCommandQueue()[1]
+    end
+
     local initial = GetACUEarlyGameOrders
     GetACUEarlyGameOrders = function(brain, acu)
         if brain.NemesisAI and acu[refbDoingInitialBuildOrder] and not acu.NemesisRegroup
@@ -91,6 +118,7 @@ do
                 brain[M28Overseer.refbFirstBomber] = false
             end
             local step, pending = M28Engineer.NemesisOpeningStep(brain)
+            if not step and bridgeHydro(brain, acu) then return end
             if step and M28Utilities.GetDistanceBetweenPositions(acu:GetPosition(), M28Map.GetPlayerStartPosition(brain)) <= 35 then
                 if acu:IsUnitState('Building') or acu:IsUnitState('Repairing') or acu:IsUnitState('Enhancing') then return end
                 if step == M28Engineer.refActionBuildPower then

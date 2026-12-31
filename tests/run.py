@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-SUITES = ('defense', 'scouting', 'breach', 'recovery', 'paragon', 'interceptor', 'adjacency', 'retrofit', 'shelter', 'basilisk', 'battery', 'parity', 'airzone', 'blast', 'core', 'duel', 'hydro', 'dock', 'maintenance', 'salvo', 'strike', 'upstream')
+SUITES = ('defense', 'scouting', 'breach', 'recovery', 'paragon', 'interceptor', 'adjacency', 'retrofit', 'shelter', 'basilisk', 'battery', 'parity', 'airzone', 'blast', 'core', 'duel', 'hydro', 'dock', 'maintenance', 'flows', 'salvo', 'strike', 'upstream')
 
 
 def main():

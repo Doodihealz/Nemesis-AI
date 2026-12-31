@@ -26,6 +26,7 @@ do
     local choose = DetermineWhatToBuild
     local lineUnit = M28UnitInfo.refCategoryMobileDFLand - M28UnitInfo.refCategorySniperBot
         - categories.ENGINEER - categories.ARTILLERY - categories.EXPERIMENTAL
+    local canFund = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').CanFundOptionalBuild
     -- Fill only a genuinely unused production slot. Normal requests, upgrades,
     -- and the unit cap take priority. Limit extra starts across all factories.
     local function SpareProduction(brain, factory)
@@ -65,13 +66,30 @@ do
         if not category then return end
         local bp = GetBlueprintThatCanBuildOfCategory(brain, category * categories.TECH3, factory)
         if bp then bp = AdjustBlueprintForOverrides(brain, factory, bp, state, 3) end
-        if bp and factory:CanBuild(bp) and not M28UnitInfo.IsUnitRestricted(bp, brain:GetArmyIndex()) then
-            brain.NemesisNextReserveBuild = now + 8
+        if bp and factory:CanBuild(bp) and not M28UnitInfo.IsUnitRestricted(bp, brain:GetArmyIndex())
+            and canFund(brain, factory, bp, 8, 500, 3000) then
+            factory.NemesisReserveCandidate = {id=bp, tick=GetGameTick(), army=brain:GetArmyIndex()}
             return bp
         end
     end
 
+    -- The planner can be queried without issuing an order. Charge the
+    -- shared cooldown only for a matching tracked order on this tick.
+    local track = UpdateLastBuiltTracker
+    UpdateLastBuiltTracker = function(factory, bp)
+        local pending = factory.NemesisReserveCandidate
+        if pending then
+            factory.NemesisReserveCandidate = nil
+            local brain = factory:GetAIBrain()
+            if pending.id == bp and pending.tick == GetGameTick() and pending.army == brain:GetArmyIndex() then
+                brain.NemesisNextReserveBuild = GetGameTimeSeconds() + 8
+            end
+        end
+        return track(factory, bp)
+    end
+
     DetermineWhatToBuild = function(brain, factory)
+        if factory.NemesisReserveCandidate then factory.NemesisReserveCandidate = nil end
         local id = factory.UnitId
         local slot = math.mod(factory[refiTotalBuildCount] or 0, 8)
         -- Leave a quarter of the slots and all explicit requests to the
