@@ -32,7 +32,9 @@ ForkThread(function()
             GetCreator = function(self) return self end,
             GetArmy = function() return GetFocusArmy() end,
             GetStat = function(self, key)
-                return {Value = key == 'M28CombinedArmiesShowUI' and 1 or state}
+                if key == 'M28CombinedArmiesShowUI' then return {Value=1} end
+                if nemesis and (key == 'M28Active' or key == 'M28AutoCombat') then return {Value=0} end
+                return {Value=state}
             end,
         }
     end
@@ -105,8 +107,12 @@ ForkThread(function()
         c:HandleEvent({Type='ButtonPress', Modifiers={}})
         c:HandleEvent({Type='MouseExit', Modifiers={}})
         assert(c._controlState == 'normal' and c:IsChecked() ~= checked and not c._mixedIcon)
-        assert(calls == before + 1 and bits == beforeBits + (auto and 0 or 1))
-        assert(last.Func == (auto and 'M28AutoCombat' or 'M28SharedArmiesCallback'))
+        assert(calls == before + 1 and bits == beforeBits + ((auto or nemesis) and 0 or 1))
+        if nemesis then
+            assert(last.Func == (auto and 'NemesisAutoCombat' or 'NemesisControl'))
+        else
+            assert(last.Func == (auto and 'M28AutoCombat' or 'M28SharedArmiesCallback'))
+        end
         assert(last.Args.Enable == not checked)
     end
 

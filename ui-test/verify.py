@@ -14,7 +14,7 @@ parser.add_argument('mod', type=Path, help='assembled nemesis-ai directory')
 args = parser.parse_args()
 
 
-def check(home, name, nemesis, variant):
+def check(home, name, nemesis, variant, live=False):
     temporary = home / name
     temporary.mkdir()
     session = (here / 'session.lua').read_text()
@@ -23,7 +23,7 @@ def check(home, name, nemesis, variant):
     session += '\nGameConfig.GameMods = {' + ', '.join(active) + '}\n'
     (temporary / 'session.lua').write_text(session)
     test = f'local nemesis, m28 = {str(nemesis).lower()}, {str(variant).lower()}\n'
-    (temporary / 'test.lua').write_text(test + (here / 'orders.lua').read_text())
+    (temporary / 'test.lua').write_text(test + (here / ('delegation.lua' if live else 'orders.lua')).read_text())
     env = dict(os.environ, HOME=str(temporary), LD_LIBRARY_PATH=str(game / 'runtime'),
                MOHO64_FIXES_DIR=str(game / 'data/fixes'))
     for key in ('DISPLAY', 'WAYLAND_DISPLAY'):
@@ -36,7 +36,7 @@ def check(home, name, nemesis, variant):
         game / 'build-ui/moho64ui', '--init', game / 'faf-data/bin/init_faf.lua',
         '--folder', f'LOCAL_APPDATA={faf}', '--mods-folder', home / 'mods',
         '--maps', game / 'build-ui/maps', '--prefs', temporary / 'game.prefs',
-        '--import-prefs', 'none', '--stage', 'setup', '--frames', '130',
+        '--import-prefs', 'none', '--stage', 'setup', '--frames', '1800' if live else '130',
         '--size', '1200x720', '--session', temporary / 'session.lua',
         '--game-lua', temporary / 'test.lua', '--no-sound', '--no-world',
         '--log', temporary / 'ui.log', '--quiet',
@@ -45,11 +45,12 @@ def check(home, name, nemesis, variant):
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
     logfile = temporary / 'ui.log'
     log = logfile.read_text(errors='replace') if logfile.exists() else ''
-    counts = 'callbacks=6 bits=3' if (nemesis or variant) else 'callbacks=0 bits=0'
-    if proc.returncode or 'ORDER_TEST_PASS ' + counts not in log:
+    counts = 'callbacks=6 bits=0' if nemesis else 'callbacks=6 bits=3' if variant else 'callbacks=0 bits=0'
+    expected = 'CLICK_TEST_PASS' if live else 'ORDER_TEST_PASS ' + counts
+    if proc.returncode or expected not in log:
         issues = [line for line in log.splitlines() if line.startswith(('warning:', 'error:'))]
         raise SystemExit(f'{name} failed\n{proc.stdout[-700:]}\n' + '\n'.join(issues[-18:]))
-    print('PASS', name, counts, flush=True)
+    print('PASS', name, expected, flush=True)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -60,3 +61,5 @@ with tempfile.TemporaryDirectory() as tmp:
     check(root, 'Both', True, True)
     check(root, 'M28', False, True)
     check(root, 'Neither', False, False)
+    check(root, 'Player', True, False, live=True)
+    check(root, 'PlayerMixed', True, True, live=True)

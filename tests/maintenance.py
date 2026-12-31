@@ -123,48 +123,153 @@ check(table.getn(pending)==0 and table.getn(b.NemesisObservedWrecks)==1,'expired
 """)
 
 callbacks = (mod / 'hook/lua/SimCallbacks.lua').read_text()
-exercise('AUTO command ownership', """
-__active_mods={}
-Callbacks={}
-ScenarioInfo={Options={M28CombinedArmy=1}}
-function IsEntity(u)return type(u)=='table' end
-function GetCurrentCommandSourceArmy()return 1 end
+exercise('reclaim priorities and boundaries', (ai / 'NemesisReclaim.lua').read_text() + """
+ScenarioInfo={MapData={PlayableRect={0,0,100,100}}}
+local b={MASS=0,ENERGY=0}
+function b:GetEconomyStoredRatio(r)return self[r] end
+local u={paths=0}
+function u:GetPosition()return {50,0,50} end
+function u:GetBlueprint()return {Economy={MaxBuildDistance=5}} end
+function u:CanPathTo(pos)self.paths=self.paths+1 return pos[1]~=70 end
+local function prop(x,m,e)
+    return {CachePosition={x,0,50},MaxMassReclaim=m,MaxEnergyReclaim=e,
+        BeenDestroyed=function(p)return p.dead end}
+end
+local tree,rock,wreck=prop(56,0.4,1.5),prop(61,75,0),prop(58,160,0)
+local props={tree,rock,wreck,prop(70,500,0),prop(100,500,0)}
+function Rect(...)return {}end
+function GetReclaimablesInRect()return props end
+local function pick(energy,radius)
+    return Nearby(b,u,radius or 50,function(p)return not p.reserved end,energy)
+end
+check(pick()==wreck,'reachable wreck over small props and off-map targets')
+check(pick(true)==tree,'energy jobs can select a tree')
+wreck.ReclaimLeft=0.03
+check(pick()==rock,'score remaining resources')
+rock.reserved=true wreck.dead=true
+check(pick()==tree,'skip reserved and destroyed props')
+check(not pick(false,5),'respect build reach when requested')
+tree.MaxMassReclaim=0 b.MASS=1
+check(pick()==tree,'energy-only tree even at mass cap')
+b.ENERGY=1
+check(not pick(),'no reclaim at both storage caps')
+b.MASS=0 rock.reserved=false
+check(pick()==rock and not pick(true),'mass only if power is full')
+u.paths=0 props={}
+for i=1,100 do table.insert(props,prop(70,i,0)) end
+check(not pick() and u.paths<=6,'bounded path checks')
+""")
+
+controller = (ai / 'NemesisControl.lua').read_text()
+exercise('human delegation and campaign reinforcements', """
+local tick, source, allowed, workers, orders = 0, 1, true, {}, 0
+local b = {BrainType='Human', Human=true, roster={}}
+function b:IsDefeated() return false end
+function b:GetArmyIndex() return 1 end
+function b:GetListOfUnits() return self.roster end
+ArmyBrains={b}
+Sync={}
+ScenarioInfo={type='campaign',Options={M28CombinedArmy=1,RemasterCampaignAssist=true}}
+categories=setmetatable({},{__index=function()return 1 end})
+function GetCurrentCommandSourceArmy()return source end
+function OkayToMessWithArmy(a)return allowed and a==1 end
+function IsDestroyed(u)return u.gone end
+function EntityCategoryContains(c,u)return u.factory or u.combat end
 function SecureUnits(units)
     local out={}
     for _,u in units or {} do if not u.blocked then table.insert(out,u) end end
     return out
 end
-local function unit(army,dead,blocked)
-    local u={Army=army,Dead=dead,blocked=blocked}
-    function u:UpdateStat(k,v) assert(k=='M28Active') self.stat=v end
-    function u:SetM28AutoCombat(v) self.M28AutoCombat=v end
+function GetGameTick()return tick end
+function ForkThread(fn,brain,state,gen)table.insert(workers,function()fn(brain,state,gen)end)end
+function WaitTicks(n)tick=tick+n end
+local function add(army)
+    local u={Army=army or 1,stats={},progress=1}
+    function u:GetAIBrain()return b end
+    function u:UpdateStat(k,v)self.stats[k]=v end
+    function u:GetFractionComplete()return self.progress end
+    function u:GetBlueprint()return {CategoriesHash={SELECTABLE=true}}end
+    function u:IsUnitState(k)return self.locked end
+    table.insert(b.roster,u)
     return u
 end
+local control={}
+local warnings=0
+function WARN(text)warnings=warnings+1 end
+local function review(brain,u)
+    if u.fail then error('fixture failure') end
+    assert(brain==b and u.NemesisActive and not u.M28Active and u.Army==1)
+    orders=orders+1
+end
+function import(name)
+    if string.find(name,'NemesisPlayerOrders') then return {Release=function()end,Review=review} end
+    return control
+end
+""" + controller + """
+control.Campaign=Campaign control.SetUnit=SetUnit control.SetAuto=SetAuto
+control.FullArmy=FullArmy control.Report=Report
+Callbacks={M28SharedArmiesCallback='parent',M28AutoCombat='original'}
+local forwarded=false
+function DoCallback(name,data,units)
+    if name=='unrelated' then forwarded=true return end
+    Callbacks[name](data,units)
+end
 """ + callbacks + """
-local own,foreign,dead,blocked=unit(1),unit(2),unit(1,true),unit(1,false,true)
+Callbacks.RemasterCampaignControl=function()error('legacy menu path')end
+local function menu(action,selection)DoCallback('RemasterCampaignControl',{Action=action},selection)end
+local own,foreign,dead,blocked=add(),add(2),add(),add()
+dead.Dead=true blocked.blocked=true
 local all={own,foreign,dead,blocked}
-local toggle=Callbacks.M28SharedArmiesCallback
-toggle({Enable='false'},all)
-check(own.stat==nil and own.M28Active==nil,'reject nonboolean')
-toggle(nil,all)
-check(own.stat==nil,'reject absent payload')
+local toggle=Callbacks.NemesisControl
+toggle({Enable='false'},all) toggle(nil,all)
+source=nil toggle({Enable=true},all) source=1
+allowed=false toggle({Enable=true},all) allowed=true
+ScenarioInfo.Options.M28CombinedArmy=2 toggle({Enable=true},all) ScenarioInfo.Options.M28CombinedArmy=1
+check(own.NemesisActive==nil and not workers[1],'reject invalid source, payload or mode')
 toggle({Enable=true},all)
-check(own.M28Active and own.stat==1,'owned live unit')
-check(foreign.stat==nil and dead.stat==nil and blocked.stat==nil,'invalid selection')
+check(own.NemesisActive and own.stats.NemesisActive==1 and not own.M28Active,'Nemesis only')
+check(not foreign.NemesisActive and not dead.NemesisActive and not blocked.NemesisActive,'secure selection')
 toggle({Enable=false},{own})
-check(own.M28Active==false and own.stat==0,'explicit off')
-own.M28AutoCombat=false foreign.M28AutoCombat=false
-Callbacks.M28AutoCombat({Enable=true},all)
-check(own.M28AutoCombat and not foreign.M28AutoCombat,'factory ownership')
-Callbacks.M28AutoCombat(nil,all)
-check(own.M28AutoCombat,'invalid factory command')
+check(own.NemesisActive==false and own.stats.NemesisActive==0,'explicit off')
+local factory=add() factory.factory=true
+Callbacks.NemesisAutoCombat({Enable=true},{factory})
+local tank,scout=add(),add() tank.combat=true own.combat=true
+RolledOff(factory,tank) RolledOff(factory,scout) RolledOff(factory,own)
+check(factory.NemesisAutoArmy==1 and tank.NemesisActive and not factory.NemesisActive,'combat output only')
+check(not scout.NemesisActive and not own.NemesisActive,'AUTO excludes scouts and manual holds')
+menu('all')
+check(own.NemesisActive and scout.NemesisActive and not foreign.NemesisActive and not dead.NemesisActive,'all available')
+check(not b.NemesisAI and table.getn(workers)==1 and Sync.RemasterCampaignControl.Mode=='Full army','single worker, human stays human')
+menu('take',{own})
+local later,locked,built,captured=add(),add(),add(),add(2)
+scout.fail=true locked.locked=true built.progress=0.5
+function WaitTicks(n)
+    tick=tick+n
+    if tick==15 then
+        check(later.NemesisActive and not own.NemesisActive,'reinforcement and held unit')
+        check(not locked.NemesisActive and not built.NemesisActive and not captured.NemesisActive,'unavailable units')
+        locked.locked=false built.progress=1 captured.Army=1
+    elseif tick==25 then
+        check(locked.NemesisActive and built.NemesisActive and captured.NemesisActive,'newly eligible units')
+        check(not own.NemesisActive and orders>0 and warnings==1,'one failed unit cannot stop the worker')
+        menu('manual')
+    elseif tick>35 then error('worker did not exit') end
+end
+workers[1]()
+check(not later.NemesisActive and not captured.NemesisActive and not factory.NemesisAutoArmy and
+    Sync.RemasterCampaignControl.Mode=='Manual','manual clears full, AUTO and individual orders')
+menu('all')
+check(own.NemesisActive and table.getn(workers)==2,'fresh handoff releases holds')
+menu('status')
+workers[2]()
+check(table.getn(workers)==3 and b.NemesisDelegation.running,'old worker retires after status restore')
+DoCallback('unrelated',{})
+check(forwarded and Callbacks.M28SharedArmiesCallback=='parent' and Callbacks.M28AutoCombat=='original','preserve unrelated handlers')
 """)
 exercise('mixed hook isolation', """
 __active_mods={{uid='0d29f3a8-74a8-4458-ad1e-a1609bca6973'}}
-Callbacks={M28SharedArmiesCallback='parent',M28AutoCombat='original'}
 MakeListFromTarget='unchanged'
-""" + callbacks + (mod/'hook/lua/SimObjectives.lua').read_text() + """
-check(Callbacks.M28SharedArmiesCallback=='parent' and Callbacks.M28AutoCombat=='original','callbacks')
+""" + (mod/'hook/lua/SimObjectives.lua').read_text() + """
 check(MakeListFromTarget=='unchanged','objectives')
 """)
 exercise('objective roster', """

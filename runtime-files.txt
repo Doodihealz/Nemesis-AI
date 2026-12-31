@@ -92,6 +92,9 @@ lua/AI/M28VariantNavAhead.lua
 lua/AI/NemesisAir.lua
 lua/AI/NemesisBasilisk.lua
 lua/AI/NemesisBlast.lua
+lua/AI/NemesisControl.lua
+lua/AI/NemesisPlayerOrders.lua
+lua/AI/NemesisReclaim.lua
 lua/AI/NemesisIntel.lua
 lua/AI/NemesisStrategy.lua
 lua/AI/Steam/MarkerUtilities/Bays.lua

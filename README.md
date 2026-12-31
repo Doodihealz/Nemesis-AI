@@ -10,6 +10,14 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 The release ZIP contains the ready-to-play mod. The source tree has build markers that the assembler expands for standalone and mixed games. Release tags track the AI revision. The lobby compatibility number stays stable across compatible updates.
 
+## Delegate your units
+
+In campaign, choose **Delegate entire army** once. Nemesis also picks up completed units, reinforcements, captures and units unlocked by the mission. **Take back selection** keeps those units manual until you delegate them again or start a fresh army handoff. **Return to manual** stops delegation and factory AUTO.
+
+For skirmishes, set **Combined AI-Human armies** to **Yes (toggle for all units)**. With Nemesis enabled, the shared order slots send commands to Nemesis, including when the M28 variant is loaded. **Nemesis AI Control** delegates selected units. **AUTO** delegates future combat units from a factory and leaves its queue to you.
+
+The player controller handles idle units and respects queued orders. It keeps your human army and mission ownership intact. It does not turn you into a skirmish opponent.
+
 ## Build and test
 
 With Python 3.10 or newer, run these from the repository root to test the assembler and create a readable build in a fresh directory.
@@ -41,7 +49,7 @@ Edit `source/nemesis-ai/` and `parts/`. The assembler verifies the shipped files
 | Land and missiles | `parts/M28Land/ZoneCombat.lua`, `Battery.lua`, `Recovery.lua` and `parts/M28Building/MissileLaunch.lua` hold the large adapted functions. Their hook files own the surrounding strategy and selection rules. |
 | Engineering | `parts/M28Engineer/Construction.lua` owns placement, immediate wreck response and assistance. The engineer hook owns the later harvest, fortification and pass controllers. |
 | Contact, strategy and damage | `source/nemesis-ai/lua/AI/NemesisIntel.lua`, `NemesisStrategy.lua`, `NemesisAir.lua` and `NemesisBlast.lua` |
-| AUTO and scenario compatibility | `source/nemesis-ai/hook/lua/SimCallbacks.lua` and `SimObjectives.lua`. Their standalone guards leave mixed sessions with a single callback owner. |
+| Player delegation | `NemesisControl.lua` owns unit handoffs and `NemesisPlayerOrders.lua` handles idle orders. The hooks in `source/nemesis-ai/hook/lua/` connect the UI, simulation callbacks and factories. |
 
 ## Credits and license
 
