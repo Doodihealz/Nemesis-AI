@@ -1274,6 +1274,134 @@ do
         if found[1] then return other, found end
     end
 
+    -- The normal water filter can send the whole crew away or start a
+    -- second launcher before the first torpedo volley reaches the dock.
+    local visible = import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua').Visible
+    local subs = M28UnitInfo.refCategorySubmarine * categories.TECH1
+    local launchers = M28UnitInfo.refCategoryTorpedoLauncher * categories.TECH1
+    local repairers = groundEngineers * categories.TECH1
+    local dockThreats = M28UnitInfo.refCategorySubmarine + categories.DIRECTFIRE + categories.INDIRECTFIRE
+        + categories.GROUNDATTACK + categories.BOMBER
+    local function dockThreat(brain, pos)
+        local count = 0
+        for _,enemy in brain:GetUnitsAroundPoint(dockThreats,pos,48,'Enemy') do
+            if visible(brain,enemy) then
+                if not EntityCategoryContains(subs,enemy.UnitId) then return 0 end
+                if M28Utilities.GetDistanceBetweenPositions(pos,enemy:GetPosition()) <= 38 then count = count + 1 end
+            end
+        end
+        return count
+    end
+
+    local function dockLauncher(brain, state, team)
+        local best, pressure, lowest
+        local allied = state[M28Map.subreftoLZOrWZAlliedUnits] or {}
+        for _,gun in EntityCategoryFilterDown(launchers,allied) do
+            if M28UnitInfo.IsUnitValid(gun) and gun:GetAIBrain()==brain and gun:GetFractionComplete()==1
+                and not gun:IsUnitState('Upgrading') and not gun:IsPaused() then
+                local pos = gun:GetPosition()
+                local health = gun:GetHealth()/gun:GetMaxHealth()
+                if (not lowest or health < lowest) and not M28Conditions.IsTargetNearActiveNukeTarget(pos,team,65) then
+                    local count = dockThreat(brain,pos)
+                    if count > 0 then
+                        for _,yard in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryNavalFactory,pos,30,'Ally') do
+                            if M28UnitInfo.IsUnitValid(yard) and yard:GetAIBrain()==brain and yard:GetFractionComplete()==1 then
+                                best,pressure,lowest = gun,count,health
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best,pressure,lowest
+    end
+
+    local function dockWorker(unit, brain, gun)
+        if not M28UnitInfo.IsUnitValid(unit) or unit:GetAIBrain()~=brain
+            or not EntityCategoryContains(repairers,unit.UnitId)
+            or not (M28Orders.bDontConsiderCombinedArmy or unit.M28Active) or unit[M28UnitInfo.refbSpecialMicroActive]
+            or unit:GetFractionComplete()<1 or unit:IsPaused() or unit:IsUnitState('Attached')
+            or unit:GetHealth()<unit:GetMaxHealth()*0.8 or unit:IsUnitState('Capturing') or unit:IsUnitState('Reclaiming')
+            or M28Utilities.GetDistanceBetweenPositions(gun:GetPosition(),unit:GetPosition()) >
+                (unit:GetBlueprint().Economy.MaxBuildDistance or 0) + 2 then return false end
+        local action = unit[refiAssignedAction]
+        if (unit[M28Orders.refiOrderCount] or 0)>1 or table.getn(unit:GetCommandQueue() or {})>1 then return false end
+        local focus = unit:GetFocusUnit()
+        if unit:IsUnitState('Building') or unit:IsUnitState('Repairing') then
+            if focus==gun then return true end
+            -- Switch away from a new foundation only. Avoid abandoning
+            -- substantial construction or taking over another repair.
+            return action==refActionBuildT1TorpLauncher and M28UnitInfo.IsUnitValid(focus)
+                and focus:GetAIBrain()==brain and EntityCategoryContains(launchers,focus.UnitId)
+                and focus:GetFractionComplete()<0.35
+        end
+        return unit:IsIdleState() or action==refActionBuildT1TorpLauncher or action==refActionAssistNavalFactory
+            or action==refActionNavalSpareAction
+    end
+
+    -- Only release our own single repair order. The engineer may have
+    -- received an unrelated task or a queued follow-up since the last pass.
+    local function releaseDockRepair(unit)
+        if unit[M28Orders.refiOrderCount]~=1 or not M28UnitInfo.IsUnitValid(unit)
+            or not unit:GetAIBrain().NemesisAI or unit:GetAIBrain().Human
+            or unit[M28UnitInfo.refbSpecialMicroActive] or unit:IsPaused() or unit:IsUnitState('Attached')
+            or not (M28Orders.bDontConsiderCombinedArmy or unit.M28Active) then return end
+        local order = unit[M28Orders.reftiLastOrders] and unit[M28Orders.reftiLastOrders][1]
+        if order and order.NemesisDockRepair and unit:GetFocusUnit()==order[M28Orders.subrefoOrderUnitTarget]
+            and unit:IsUnitState('Repairing') and table.getn(unit:GetCommandQueue() or {})==1 then
+            M28Orders.IssueTrackedClearCommands(unit)
+        end
+    end
+
+    local function dockCrew(engineers, state, team)
+        if not engineers or not engineers[1] then return end
+        local brain, gun, count, health
+        if ((state[M28Map.subrefWZThreatEnemySubmersible] or 0)>0 or state[M28Map.subrefbDangerousEnemiesInAdjacentWZ])
+            and (state[M28Map.refiEnemyAirToGroundThreat] or 0)<=0 then
+            brain = LandOwner(team,M28Team,M28Map,M28Overseer)
+            if brain and brain.NemesisPersonality=='nemesisai' and not brain.NemesisFallback then
+                gun,count,health = dockLauncher(brain,state,team)
+            end
+        end
+        if not gun then
+            -- Paused builders can miss the first review after the fight.
+            -- Check tagged orders again when the economy resumes.
+            for _,u in engineers do
+                if u[refiAssignedAction]==refActionRepairUnit then releaseDockRepair(u) end
+            end
+            return
+        end
+        local now = GetGameTimeSeconds()
+        -- Hold idle builders for at most two T1 submarine firing cycles.
+        -- If the attack stays on the yard, allow a second emplacement.
+        if not gun.NemesisDockSeen or now-gun.NemesisDockSeen>8 then gun.NemesisDockUntil = now+8 end
+        gun.NemesisDockSeen = now
+        if health<1 then gun.NemesisDockUntil = now+5
+        elseif now>=gun.NemesisDockUntil then return end
+        -- A T1 sub can deal about 37.5 DPS. Two T1 engineers restore
+        -- about that much with full resources. Bound the emergency drain.
+        local others, crew = {}, {}
+        local limit = math.min(6,2*count)
+        for _,unit in engineers do
+            if table.getn(crew)<limit and dockWorker(unit,brain,gun) and (health<1 or unit:IsIdleState()) then
+                if health<1 and not (unit:IsUnitState('Repairing') and unit:GetFocusUnit()==gun) then
+                    M28Orders.IssueTrackedRepair(unit,gun,false,'NemDock',false)
+                    local order = unit[M28Orders.reftiLastOrders] and unit[M28Orders.reftiLastOrders][1]
+                    if order and order[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueRepair
+                        and order[M28Orders.subrefoOrderUnitTarget]==gun then
+                        order.NemesisDockRepair = true
+                        TrackEngineerAction(unit,refActionRepairUnit,false,1)
+                    end
+                end
+                table.insert(crew,unit)
+            else
+                table.insert(others,unit)
+            end
+        end
+        if crew[1] then return others,crew end
+    end
+
     local filter = FilterToAvailableEngineersByTech
     FilterToAvailableEngineersByTech = function(engineers, core, data, state, team, plateau, zone, water)
         for _,u in engineers or {} do
@@ -1325,7 +1453,12 @@ do
                 end
             end
         end
-        local others, protected = protectWork(engineers,state,team)
+        local others, protected
+        if water then
+            others, protected = dockCrew(engineers,state,team)
+        else
+            others, protected = protectWork(engineers,state,team)
+        end
         local available, assigned
         if (crew or protected) and not (others or engineers)[1] then
             assigned={}
