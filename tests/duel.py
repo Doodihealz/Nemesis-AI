@@ -1414,8 +1414,10 @@ M28UnitInfo.GetCombatThreatRating=function(units)
     return total
 end
 local M28Orders={reftiLastOrders='M28OrdersLastOrders',subrefiOrderType=1,subreftOrderPosition=2,
-    refiOrderIssueAttack=3,refiOrderIssueAggressiveMove=4}
+    refiOrderIssueMove=1,refiOrderIssueAttack=3,refiOrderIssueAggressiveMove=4}
 local M28Utilities={GetDistanceBetweenPositions=function(a,b) return math.abs(a[1]-b[1]) end}
+categories.EXPERIMENTAL=32
+local function EntityCategoryContains(category,id) return category==32 and id=='xrl0403' end
 local zones={}
 M28Map.tAllPlateaus={{M28PlateauLandZones=zones}}
 local function tank(power)
@@ -1448,6 +1450,20 @@ origin.PathLZ={{5,{5}},route}
 test(net()==5600,'use intermediate zones and mobile direct fire only')
 test(net(1,{borrowed})==3700,'exclude already assigned troops')
 test(net(1,{lead,borrowed})==0,'no surplus after borrowing')
+lead.M28OrdersLastOrders={{1,{90,0,0}}}
+lead.M28UDFR=65 lead.UnitId='url0303'
+test(net()==0,'ordinary troop transfer')
+lead.UnitId='xrl0403' lead.M28UDFR=59
+test(net()==0,'shorter range experimental transfer')
+lead.M28UDFR=60
+test(net()==5600,'experimental closing to firing range')
+test(net(1,{lead})==0,'experimental already assigned to this formation')
+lead.M28UnitTimeLstRetr=tick-1 test(net()==0,'retreating experimental') lead.M28UnitTimeLstRetr=nil
+lead.M28OrdersLastOrders={{1,{10,0,0}}}
+test(net()==0,'experimental moving away')
+lead.M28OrdersLastOrders={{1}}
+test(net()==0,'missing move destination')
+lead.M28UDFR=22 lead.M28OrdersLastOrders={{4,{90,0,0}}}
 for _,field in {'Dead','NemesisRecovery','Attached','idle'} do
     lead[field]=true test(net()==0,'ignore '..field) lead[field]=nil
 end

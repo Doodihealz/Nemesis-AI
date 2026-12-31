@@ -10,7 +10,11 @@ local function Advancing(unit, target, now)
     local order = queue and queue[1]
     local kind = order and order[M28Orders.subrefiOrderType]
     if kind == M28Orders.refiOrderIssueAttack then return now - (unit[M28UnitInfo.refiLastWeaponEvent] or -100) <= 5 end
-    if kind ~= M28Orders.refiOrderIssueAggressiveMove then return false end
+    -- Long-range experimentals use ordinary moves to close to firing range.
+    -- Do not count troop transfers as support for a siege.
+    if kind == M28Orders.refiOrderIssueMove then
+        if unit[M28UnitInfo.refiDFRange] < 60 or not EntityCategoryContains(categories.EXPERIMENTAL, unit.UnitId) then return false end
+    elseif kind ~= M28Orders.refiOrderIssueAggressiveMove then return false end
     local goal = order[M28Orders.subreftOrderPosition]
     return goal and M28Utilities.GetDistanceBetweenPositions(goal, target)
         < M28Utilities.GetDistanceBetweenPositions(unit:GetPosition(), target)
