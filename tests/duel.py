@@ -99,7 +99,7 @@ def block(module, signature):
 for prefix, ai in (('standalone',root/'lua/AI'),('mixed',root/'hook/mods/m28-variant/lua/AI')):
     dispatch = block(ai/'M28Air.lua','function NemesisWideFront(')
     room = block(ai/'M28Air.lua','    local capacity = GetTransportEngiCargoAndRemainingCapacity')
-    room = room[room.index('    local islandDrop ='):]
+    room = room[room.index('    local function safeCoast('):]
     check(prefix+' cargo limits', '''
 local M28Orders={bDontConsiderCombinedArmy=true}
 local a={UnitId='transport',GetAIBrain=function() return brain end,IsUnitState=function() return false end}
@@ -171,6 +171,141 @@ test(choose()==6,'more than one opponent')
 roster.enemies[2]=nil
 tick=600
 test(choose()==6,'opening over')
+''')
+    air = (ai / 'M28Air.lua').read_text()
+    ferry = air[air.index('    local function safeCoast('):air.index('    local islandDrop =')]
+    eng = (ai / 'M28Engineer.lua').read_text()
+    outpost = eng[eng.index('    local function outpostBuild('):eng.index('    local filter = FilterToAvailableEngineersByTech')]
+    check(prefix+' island airfield', '''
+local M28Orders={bDontConsiderCombinedArmy=true,subrefsOrderBlueprint=4}
+local M28Economy={refiGrossMassBaseIncome='M28MassGrossIncome'}
+local refbCombatDrop='M28ATrCmD'
+local refActionBuildAirFactory=12
+local base={0,0,0}
+local pad={300,0,200}
+local state={ModDPC=0.42}
+local area={Subteam={state},Island=7,Midpoint=pad,SegCount=320,LZAdjWZ={1}}
+local region={M28PlateauLandZones={area},M28IslandMexCount={[7]=0}}
+M28Map.tAllPlateaus={region}
+M28Map.subrefPlateauIslandMexCount='M28IslandMexCount'
+M28Map.subrefPlateauLandZones='M28PlateauLandZones'
+M28Map.subrefLZIslandRef='Island'
+M28Map.subrefMidpoint='Midpoint'
+M28Map.subrefLZTotalSegmentCount='SegCount'
+M28Map.subrefAdjacentWaterZones='LZAdjWZ'
+M28Map.subrefLZTeamData='Subteam'
+M28Map.refiModDistancePercent='ModDPC'
+M28Map.subrefbEnemiesInThisOrAdjacentLZ='NearbyEnemies'
+M28Map.subrefiThreatEnemyGroundAA='EAATotal'
+M28Map.subrefMexUnbuiltLocations='MexAvailLoc'
+M28Map.subrefQueuedBuildings='QBByBP'
+M28Map.subrefBuildingID=2
+M28Map.GetPlayerStartPosition=function()return base end
+M28Map.GetClosestPlateauOrZeroAndZoneToPosition=function()return 1,1 end
+M28Team.refiLastFailedIslandAndZoneDropTime='M28TeamTrLstFailDByIZ'
+M28Team.tAirSubteamData={{}}
+M28UnitInfo.refCategoryAirFactory=7
+M28UnitInfo.refCategoryNavalFactory=9
+M28UnitInfo.refCategoryMex=8
+M28UnitInfo.IsUnitValid=function(u)return u and not u.dead end
+categories.COMMAND=0
+categories.ENGINEER=1
+categories.FACTORY=6
+brain.M28AirSubteam=1
+local NavUtils={GetLabel=function(_,p)return p==base and 1 or 7 end}
+local M28Utilities={GetDistanceBetweenPositions=function(a,b)return a==b and 0 or 360 end,
+    IsTableEmpty=function(t)return not t or not t[1] end}
+M28Conditions.IsTargetNearActiveNukeTarget=function()return false end
+M28Conditions.IsLocationInPlayableArea=function()return true end
+local function DoesEnemyHaveAAThreatAlongPath()return brain.aa end
+function brain:GetCurrentUnits()return 10 end
+function brain:GetEconomyStored()return 2000 end
+function brain:GetNumUnitsAroundPoint()return self.occupied or 0 end
+local ship={UnitId='transport',cargo={},GetEntityId=function()return 15 end,
+    GetPosition=function()return base end,IsIdleState=function(self)return not self.busy end,
+    GetCargo=function(self)return self.cargo end}
+local worker={UnitId='worker',GetAIBrain=function()return brain end,GetPosition=function()return pad end,
+    IsUnitState=function()return false end, CanBuild=function()return true end, CanPathTo=function()return false end}
+local mex={GetAIBrain=worker.GetAIBrain,GetPosition=worker.GetPosition,GetFractionComplete=function()return 1 end}
+function brain:GetUnitsAroundPoint()return self.mine and {mex} or {} end
+local function GetBlueprintAndLocationToBuild(b,u,act,cat,r,adj,origin)
+    assert(b==brain and u==worker and origin==pad and act==12 and cat==7)
+    return 'factory',pad
+end
+local function GetLocationToMoveForConstruction()return brain.move end
+local function lastOrder()return worker.order end
+local function canFund()return not brain.stall end
+local function TrackEngineerAction(u,act,primary)assert(u==worker and act==12 and primary)end
+M28Orders.IssueTrackedBuild=function(u,site,id)
+    if not brain.reject then u.order={[4]=id} end
+end
+''' + ferry + outpost + '''
+local function launch()
+    brain.NemesisOutpostCheck=nil
+    return outpostDrop(brain,ship,300)
+end
+local function denied(t,k,v)
+    local old=t[k] t[k]=v test(not launch(),k) t[k]=old
+end
+denied(area,'Island',1)
+denied(area,'SegCount',30)
+denied(area,'LZAdjWZ',{})
+denied(state,'ModDPC',0.8)
+denied(state,'NearbyEnemies',true)
+denied(state,'EAATotal',10)
+denied(ship,'busy',true)
+denied(ship,'cargo',{worker})
+denied(brain,'aa',true)
+denied(brain,'occupied',1)
+denied(brain,'Human',true)
+denied(M28Map,'bIsCampaignMap',true)
+denied(region.M28IslandMexCount,7,2)
+denied(roster,'M28TeamTrLstFailDByIZ',{[7]={290}})
+local id,p,z=launch()
+test(id==7 and p==1 and z==1,'safe unused island')
+ship.cargo={worker}
+brain.aa=true
+test(not outpostDrop(brain,ship,312),'unsafe on pickup')
+brain.NemesisOutpost=nil brain.aa=nil ship.cargo={}
+test(launch()==7,'retry fixture')
+ship.cargo={{UnitId='tank'}}
+test(not outpostDrop(brain,ship,314),'unrelated cargo')
+brain.NemesisOutpost=nil ship.cargo={}
+test(launch()==7,'next mission')
+ship.cargo={worker}
+test(outpostDrop(brain,ship,314)==7 and outpostDrop(brain,ship,375)==7,'retain in flight')
+ship.cargo={}
+test(not outpostDrop(brain,ship,380),'no repeat pickup')
+ship.cargo={worker}
+test(not outpostDrop(brain,ship,382),'no redirect after landing')
+tick=380
+local av,used={{worker}, {}, {}},{}
+local function build()
+    state.NemesisFieldCheck=nil
+    return outpostBuild(area,state,1,av,used)
+end
+brain.move=base test(not build(),'no return walk') brain.move=nil
+brain.stall=true test(not build(),'no unfinanced build') brain.stall=nil
+worker.order={[4]='factory'} brain.reject=true
+test(not build() and av[1][1]==worker and not used[1],'rejected order retains worker')
+brain.reject=nil
+test(build() and used[1]==worker and not av[1][1],'track airfield')
+av[1]={worker}
+test(not build(),'one project')
+brain.NemesisOutpost=nil brain.NemesisOutpostOrdered=nil
+test(not build(),'no friendly income here')
+brain.mine=true area.MexAvailLoc={pad}
+test(not build(),'mex before factory')
+area.MexAvailLoc=nil
+state.QBByBP={{[2]='factory'}}
+local old=EntityCategoryContains
+EntityCategoryContains=function(c,id)return c==6 and id=='factory' or old(c,id) end
+test(not build(),'existing queued factory')
+state.QBByBP=nil
+brain.stall=true brain.M28MassGrossIncome=3
+test(not build(),'reserve for ordinary expansion')
+brain.stall=nil
+test(build(),'ordinary resource expansion')
 ''')
     order=block(ai/'M28Orders.lua','local function clearApron(')
     check(prefix+' factory exit', '''

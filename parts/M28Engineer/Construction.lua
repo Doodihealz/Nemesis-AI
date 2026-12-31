@@ -1957,11 +1957,80 @@ do
         end
     end
 
+    -- A normal expansion can also supply the engineer. Take the mass first,
+    -- then consider one airfield on a safe, disconnected coast.
+    local function outpostBuild(data, state, team, available, assigned)
+        local worker = available[1] and available[1][1]
+        local island = data[M28Map.subrefLZIslandRef]
+        if not island or island <= 0 or not M28UnitInfo.IsUnitValid(worker) then return end
+        local brain = worker:GetAIBrain()
+        local now = GetGameTimeSeconds()
+        if not brain.NemesisAI or brain.NemesisPersonality ~= 'nemesisai' or brain.NemesisFallback
+            or brain.NemesisOutpostOrdered or now < 270 or now > 1140 or now < (state.NemesisFieldCheck or 0)
+            or brain[M28Overseer.refbCloseToUnitCap] or state[M28Map.subrefbEnemiesInThisOrAdjacentLZ]
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ] or state[M28Map.subrefLZbSharedHumanBase]
+            or data[M28Map.subrefbPacifistArea] or (state[M28Map.refiEnemyAirToGroundThreat] or 0) > 0
+            or worker:IsUnitState('Attached') or worker[M28UnitInfo.refbSpecialMicroActive]
+            or not (M28Orders.bDontConsiderCombinedArmy or worker.M28Active)
+            or not EntityCategoryContains(M28UnitInfo.refCategoryEngineer - categories.COMMAND, worker.UnitId)
+            or LandOwner(team, M28Team, M28Map, M28Overseer) ~= brain then return end
+        state.NemesisFieldCheck = now + 6
+        local origin = worker:GetPosition()
+        local home = M28Map.GetPlayerStartPosition(brain)
+        local main = home and NavUtils.GetLabel('Land', home)
+        if not main or main <= 0 or main == island or NavUtils.GetLabel('Land', origin) ~= island
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex) < 7
+            or brain:GetNumUnitsAroundPoint(M28UnitInfo.refCategoryAirFactory + M28UnitInfo.refCategoryNavalFactory,
+                origin, 90, 'Ally') > 0 then return end
+        local plan = brain.NemesisOutpost
+        local expedition = plan and now <= plan.expires
+        if expedition then
+            if plan.island ~= island or not plan.loaded then return end
+        else
+            if not M28Utilities.IsTableEmpty(data[M28Map.subrefMexUnbuiltLocations])
+                or (data[M28Map.subrefLZTotalSegmentCount] or 0) < 160 then return end
+            local owned = false
+            for _, mex in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex, origin, 80, 'Ally') do
+                if M28UnitInfo.IsUnitValid(mex) and mex:GetAIBrain() == brain and mex:GetFractionComplete() == 1
+                    and NavUtils.GetLabel('Land', mex:GetPosition()) == island then owned = true break end
+            end
+            if not owned then return end
+        end
+        for _, order in state[M28Map.subrefQueuedBuildings] or {} do
+            local id = order[M28Map.subrefBuildingID]
+            if id and EntityCategoryContains(categories.FACTORY, id) then return end
+        end
+        local id, site = GetBlueprintAndLocationToBuild(brain, worker, refActionBuildAirFactory,
+            M28UnitInfo.refCategoryAirFactory * categories.TECH1, 36, nil, origin, false, nil, nil, false, data, state)
+        if not id or not site or NavUtils.GetLabel('Land', site) ~= island or not worker:CanBuild(id)
+            or M28Conditions.IsTargetNearActiveNukeTarget(site, team, 65) then return end
+        -- A crew on a bare island has no local income to collect. Let
+        -- established mass production fund that flight's single airfield.
+        if not canFund(brain, worker, id, 12, 65, 600) and (not expedition
+            or (brain[M28Economy.refiGrossMassBaseIncome] or 0) < 2 or brain:GetEconomyStored('ENERGY') < 900) then return end
+        local move = GetLocationToMoveForConstruction(worker, site, id, 0, false)
+        if move and (NavUtils.GetLabel('Land', move) ~= island or not worker:CanPathTo(move)) then return end
+        local previous = lastOrder(worker)
+        if move then
+            M28Orders.IssueTrackedMoveAndBuild(worker, site, id, move, 1, false, 'NemOutpost', false)
+        else
+            M28Orders.IssueTrackedBuild(worker, site, id, false, 'NemOutpost')
+        end
+        local order = lastOrder(worker)
+        if not order or order == previous or order[M28Orders.subrefsOrderBlueprint] ~= id then return end
+        TrackEngineerAction(worker, refActionBuildAirFactory, true, 1)
+        table.insert(assigned, table.remove(available[1], 1))
+        brain.NemesisOutpostOrdered = true
+        return true
+    end
+
     -- Only divert an available engineer after a kill. Parking one during
     -- the opening costs crucial extractors and leaves the ACU exposed.
     local filter = FilterToAvailableEngineersByTech
     FilterToAvailableEngineersByTech = function(engineers, core, data, state, team, plateau, zone, water)
         local available, assigned = filter(engineers, core, data, state, team, plateau, zone, water)
+        if available and not water and data and state and outpostBuild(data, state, team, available, assigned)
+            and not available[1][1] and not available[2][1] and not available[3][1] then return nil, assigned end
         if core and not water and plateau and plateau > 0 then
             supportProduction(data, state, team, available, assigned)
             if available and not available[1][1] and not available[2][1] and not available[3][1] then return nil, assigned end

@@ -229,6 +229,103 @@ do
         end
     end
 
+    -- Resource and salvage flights keep first claim. A spare T1 ferry
+    -- can open one sheltered coastal airfield even without a mass marker.
+    local function safeCoast(area, team)
+        local state = area[M28Map.subrefLZTeamData] and area[M28Map.subrefLZTeamData][team]
+        return state and not area[M28Map.subrefbPacifistArea] and not state[M28Map.subrefLZbCoreBase]
+            and not state[M28Map.subrefLZbSharedHumanBase] and not state[M28Map.subrefbEnemiesInThisOrAdjacentLZ]
+            and not state[M28Map.subrefbDangerousEnemiesInThisLZ] and (state[M28Map.refiModDistancePercent] or 1) < 0.6
+            and (state[M28Map.refiEnemyAirToGroundThreat] or 0) == 0 and (state[M28Map.subrefiThreatEnemyGroundAA] or 0) == 0
+            and (state[M28Map.refiTransportRecentUnloadCount] or 0) == 0
+            and M28Utilities.IsTableEmpty(state[M28Map.subrefTEngineersTravelingHere])
+            and not M28Conditions.IsTargetNearActiveNukeTarget(area[M28Map.subrefMidpoint], team, 65)
+    end
+
+    local function clearFlight(brain, ship, p, z)
+        local pos = ship:GetPosition()
+        local from, cell = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(pos)
+        return from and cell and cell > 0 and not DoesEnemyHaveAAThreatAlongPath(brain.M28Team, from, cell,
+            p, z, false, 30, nil, false, brain.M28AirSubteam, true, nil, pos)
+    end
+
+    local function outpostDrop(brain, ship, now)
+        local team, plan = brain.M28Team, brain.NemesisOutpost
+        if now < 270 or now > (plan and plan.untilTime or 900) or brain.NemesisPersonality ~= 'nemesisai'
+            or brain.NemesisFallback or brain.NemesisOutpostOrdered or ship[refbCombatDrop] or ship.NemesisCargo
+            or ship[M28UnitInfo.refbSpecialMicroActive] or not (M28Orders.bDontConsiderCombinedArmy or ship.M28Active)
+            or not EntityCategoryContains(M28UnitInfo.refCategoryTransport * categories.TECH1, ship.UnitId)
+            or LandOwner(team, M28Team, M28Map, M28Overseer) ~= brain then return end
+        if plan then
+            -- The transport manager asks again on loading and in flight.
+            -- Keep the destination through transit, never through a second pickup.
+            if plan.ship ~= ship:GetEntityId() then return end
+            local cargo = ship:GetCargo()
+            local empty = M28Utilities.IsTableEmpty(cargo)
+            if plan.loaded and empty then
+                plan.untilTime = 0
+                return
+            end
+            if not empty and not plan.loaded then
+                for _, unit in cargo do
+                    if not EntityCategoryContains(M28UnitInfo.refCategoryEngineer - categories.COMMAND, unit.UnitId) then
+                        plan.untilTime, plan.expires = 0, 0
+                        return
+                    end
+                end
+                local area = M28Map.tAllPlateaus[plan.plateau][M28Map.subrefPlateauLandZones][plan.zone]
+                if not safeCoast(area, team) or not clearFlight(brain, ship, plan.plateau, plan.zone) then
+                    plan.untilTime, plan.expires = 0, 0
+                    return
+                end
+                plan.loaded = true
+                plan.untilTime = now + 120
+            end
+            return plan.island, plan.plateau, plan.zone
+        end
+        if (M28Map.iMapSize or 0) < 512 or now < (brain.NemesisOutpostCheck or 0) or not ship:IsIdleState()
+            or not M28Utilities.IsTableEmpty(ship:GetCargo()) then return end
+        brain.NemesisOutpostCheck = now + 20
+        local wing = M28Team.tAirSubteamData[brain.M28AirSubteam]
+        local home = M28Map.GetPlayerStartPosition(brain)
+        local distance = M28Utilities.GetDistanceBetweenPositions
+        if not home or not wing or wing[M28Team.refbFarBehindOnAir] or brain[M28Overseer.refbCloseToUnitCap]
+            or distance(ship:GetPosition(), home) > 100 or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex) < 7
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryEngineer * categories.LAND - categories.COMMAND) < 8
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryAirFactory) < 1
+            or brain:GetEconomyStored('MASS') < 100 or brain:GetEconomyStored('ENERGY') < 1200 then return end
+        local main = NavUtils.GetLabel('Land', home)
+        if not main or main <= 0 then return end
+        local failed = M28Team.tTeamData[team][M28Team.refiLastFailedIslandAndZoneDropTime]
+        local best, score
+        for p, region in M28Map.tAllPlateaus do
+            local deposits = region[M28Map.subrefPlateauIslandMexCount]
+            for z, area in region[M28Map.subrefPlateauLandZones] or {} do
+                local island, point = area[M28Map.subrefLZIslandRef], area[M28Map.subrefMidpoint]
+                local size = area[M28Map.subrefLZTotalSegmentCount] or 0
+                local last = failed and failed[island]
+                if island and island > 0 and island ~= main and point and size >= 300
+                    and deposits and deposits[island] == 0
+                    and not M28Utilities.IsTableEmpty(area[M28Map.subrefAdjacentWaterZones])
+                    and now - (last and last[z] or -300) > 180 and safeCoast(area, team) then
+                    local dist = distance(home, point)
+                    local value = math.min(size, 800) / (250 + dist)
+                    if dist > 130 and dist < 850 and (not score or value > score)
+                        and NavUtils.GetLabel('Land', point) == island and M28Conditions.IsLocationInPlayableArea(point)
+                        and brain:GetNumUnitsAroundPoint(categories.FACTORY + categories.ENGINEER, point, 80, 'Ally') == 0
+                        and clearFlight(brain, ship, p, z) then
+                        best = {island=island, plateau=p, zone=z, ship=ship:GetEntityId(), untilTime=now+55, expires=now+240}
+                        score = value
+                    end
+                end
+            end
+        end
+        if best then
+            brain.NemesisOutpost = best
+            return best.island, best.plateau, best.zone
+        end
+    end
+
     local islandDrop = GetIslandPlateauAndLandZoneForTransportToTravelTo
     GetIslandPlateauAndLandZoneForTransportToTravelTo = function(team, transport)
         local brain = transport:GetAIBrain()
@@ -240,6 +337,9 @@ do
             if island then return island, plateau, zone end
         end
         local island, plateau, zone = islandDrop(team, transport)
+        if not island and brain.NemesisAI then
+            island, plateau, zone = outpostDrop(brain, transport, now)
+        end
         -- The caller may compare a small island with a farther land zone
         -- and then restore the island. Leave both alternatives uncapped.
         if brain.NemesisAI and island then transport.NemesisIslandTick = now end
