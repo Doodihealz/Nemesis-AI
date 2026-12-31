@@ -1,4 +1,4 @@
-"""Run the actual emitted placement and budgeting functions against FA Lua fixtures."""
+"""Check perimeter placement, opening power and hydro storage in FA Lua."""
 from pathlib import Path
 import os
 import subprocess
@@ -148,3 +148,131 @@ now=680 budget() assert(actions==2)
 print('Passed hydro policy',checks,'safety gates, twelve slots, blocked sites, queue, repair and retry')
 """
 subprocess.run([os.environ['VM'], '/dev/stdin'],input=setup+body+cases,text=True,check=True)
+
+# Use the native queue and area keys because the standalone runtime inlines them.
+opening = """
+M28Map.subrefLZbCoreBase='ZCore'
+M28Map.subrefLZbSharedHumanBase='SHmCr'
+M28Map.subrefbDangerousEnemiesInThisLZ='HasDangEnemy'
+M28Map.subrefbEnemiesInThisOrAdjacentLZ='NearbyEnemies'
+M28Map.subrefbLZWantsDFSupport='LZWantsDFSupport'
+M28Map.refiEnemyAirToGroundThreat='EnA2GT'
+M28Map.subrefbPacifistArea='PacAre'
+M28Map.subreftoAllNearbyEnemyT2ArtiUnits='NrEnT2A'
+M28Map.subrefQueuedBuildings='QBByBP'
+M28Map.subrefBuildingID=2
+M28Map.subrefBuildingLocation=3
+M28Map.subrefPrimaryBuilder=5
+base.ZCore=true
+base.QBByBP=queue
+now=90
+b.NemesisPersonality='nemesisai'
+M28Utilities.IsTableEmpty=function(t)return not t or not t[1] end
+M28UnitInfo.refCategoryT1Power=5
+M28UnitInfo.refCategoryLandFactory=10
+M28UnitInfo.refCategoryAirFactory=20
+M28UnitInfo.refCategoryMex=40
+categories.COMMAND=6
+refActionBuildPower=4
+refActionBuildSecondPower=10
+function EntityCategoryContains(c,id)return c==5 and id=='tank' or c==6 and id=='acu' end
+plant.skirt=8
+function plant:IsPaused()return self.paused end
+function b:GetUnitsAroundPoint(c)
+    if c==30 then return {plant} end
+    assert(c==10)
+    return factories
+end
+function BuildReach()return engineer.reach or 6 end
+__blueprints.tank.Adjacency='T1PowerGeneratorAdjacencyBuffs'
+engineer.UnitId='eng'
+function Rect(x1,z1,x2,z2)return {x1,z1,x2,z2} end
+function M28Conditions.AreMobileLandUnitsInRect(rect)return base.occupied end
+local fallback={15,0,1}
+function GetBlueprintAndLocationToBuild()return 'tank',fallback end
+"""
+
+opening_cases = """
+local function pick(action,by,origin,queued,neighbour,nested,override)
+    local id,p=GetBlueprintAndLocationToBuild(b,engineer,action,5,24,by,origin,queued,neighbour,nil,nil,
+        area,base,nested,override)
+    assert(id=='tank')
+    return p
+end
+local function ordinary()return pick(4,1)end
+local first=ordinary()
+assert(first~=fallback and first[3]==5 and math.abs(first[1]-10)==1)
+assert(pick(10,1)~=fallback and pick(8)==fallback)
+assert(pick(4,nil,first)==fallback and pick(4,nil,nil,true)==fallback)
+assert(pick(4,nil,nil,false,plant)==fallback and pick(4,nil,nil,nil,nil,true)==fallback)
+assert(pick(4,nil,nil,nil,nil,nil,'tank')==fallback)
+now=300 assert(ordinary()==fallback) now=299
+local function decline(t,k,temp)
+    local old=t[k] t[k]=temp assert(ordinary()==fallback,k) t[k]=old
+end
+decline(b,'NemesisAI',false)
+decline(b,'NemesisFallback',true)
+decline(b,'NemesisPersonality','other')
+decline(b,'NemesisScreenUntil',350)
+decline(base,'ZCore',false)
+decline(base,'NearbyEnemies',true)
+decline(base,'NrEnT2A',{1})
+decline(base,'SHmCr',true)
+decline(base,'HasDangEnemy',true)
+decline(base,'nuke',true)
+decline(base,'occupied',true)
+decline(base,'resources',true)
+decline(plant,'owner',{})
+decline(plant,'completion',0.9)
+decline(plant,'paused',true)
+decline(plant,'upgrading',true)
+decline(plant,'skirt',6)
+decline(engineer,'M28Active',false)
+decline(__blueprints.tank,'Adjacency',nil)
+decline(__blueprints.tank,'Adjacency','OtherFamily')
+decline(engineer,'dead',true)
+decline(__blueprints.tank.Physics,'SkirtSizeX',4)
+owner=nil assert(ordinary()==fallback) owner=b
+queue[1]={[2]='tank',[3]=first,[5]=engineer}
+assert(key(ordinary())~=key(first))
+queue[1]=nil
+factories={{RollOffPoint={10,0,7}}}
+local other=ordinary()
+assert(other==fallback or M28Utilities.GetDistanceBetweenPositions(other,{10,0,7})>=4.5)
+factories={}
+decline(engineer,'reach',3)
+fallback[1]=11
+assert(ordinary()==fallback)
+fallback[1]=15
+M28Overseer.refiDistanceToNearestEnemyBase='M28ODistToNearestEnemyBase'
+b.M28ODistToNearestEnemyBase=250
+assert(ordinary()==fallback)
+fallback[1]=17
+assert(ordinary()~=fallback)
+b.M28ODistToNearestEnemyBase=nil
+fallback[1]=15
+engineer.UnitId='acu'
+assert(pick(nil,1)==fallback and pick(nil)==fallback)
+fallback[1]=19
+assert(pick(nil)~=fallback and pick(nil,1)==fallback)
+engineer.UnitId='eng'
+fallback[1]=29
+engineer.reach=18
+for i=1,16 do
+    local p=ordinary()
+    assert(p~=fallback and not blocked[key(p)])
+    local x,z=math.abs(p[1]-10),math.abs(p[3]-10)
+    assert((x==5 and (z==1 or z==3)) or (z==5 and (x==1 or x==3)))
+    blocked[key(p)]=true
+end
+assert(ordinary()==fallback)
+print('Passed opening power, factory edges, lanes, ownership, orders and fallback')
+"""
+for layout in ('lua/AI','hook/mods/m28-variant/lua/AI'):
+    emitted=(mod/layout/'M28Engineer.lua').read_text()
+    start=emitted.index('    local hydroRequest')
+    placement=emitted[start:emitted.index('    local function StorageSite',start)]
+    start=emitted.index('    local industrySite = GetBlueprintAndLocationToBuild', start)
+    wrapper=emitted[start:emitted.index('    local highValue = HighValueReclaimOrder',start)]
+    subprocess.run([os.environ['VM'], '/dev/stdin'], input=setup+opening+placement+wrapper+opening_cases,
+                   text=True,check=True,timeout=20)
