@@ -952,6 +952,17 @@ do
     -- only claim a free side of a completed, owned hydro in this zone.
     local hydroRequest
 
+    -- Native adjacency can already touch a factory while occupying its exit.
+    -- Apply the same lane test before preserving that site or proposing another.
+    local function OpeningLaneClear(factory, point)
+        if not M28UnitInfo.IsUnitValid(factory) then return true end
+        local center = factory:GetPosition()
+        if math.abs(point[1]-center[1]) <= 7 and math.abs(point[3]-center[3]) < 2.5 then return false end
+        local exit = factory.RollOffPoint
+        return not (exit and exit[1] and exit[3]
+            and M28Utilities.GetDistanceBetweenPositions(exit,point) < 4.5)
+    end
+
     -- Storage and T1 power both use 2x2 skirts. Opening orders supply the
     -- exact generator blueprint the builder has already selected.
     local function PerimeterSite(brain, builder, data, state, radius, gun, openingPower)
@@ -999,11 +1010,9 @@ do
                 local exit = factory.RollOffPoint
                 -- A rally change can switch the active X exit. Protect both
                 -- center lanes even when RollOffPoint is still unset.
-                if openingPower and M28UnitInfo.IsUnitValid(factory) then
-                    local center = factory:GetPosition()
-                    if math.abs(x-center[1]) <= 7 and math.abs(z-center[3]) < 2.5 then return end
-                end
-                if exit and exit[1] and exit[3] and distance(exit, point) < (openingPower and 4.5 or 3.5) then return end
+                if openingPower then
+                    if not OpeningLaneClear(factory,point) then return end
+                elseif exit and exit[1] and exit[3] and distance(exit,point) < 3.5 then return end
             end
             if openingPower and M28Conditions.AreMobileLandUnitsInRect(Rect(x-1.5, z-1.5, x+1.5, z+1.5)) then return end
             if (reach and d <= reach) or builder:CanPathTo(point) then best, limit = point, d end
@@ -1076,18 +1085,29 @@ do
         -- Native adjacency searches can return a generic fallback. Preserve
         -- a real shared edge between the 2x2 generator and an 8x8 factory.
         local production = M28UnitInfo.refCategoryLandFactory + M28UnitInfo.refCategoryAirFactory
-        for _, factory in brain:GetUnitsAroundPoint(production, point, 6, 'Ally') do
+        local shared, clear = false, true
+        for _, factory in brain:GetUnitsAroundPoint(production, point, 8, 'Ally') do
             if M28UnitInfo.IsUnitValid(factory) and factory:GetAIBrain() == brain then
+                if EntityCategoryContains(M28UnitInfo.refCategoryLandFactory,factory.UnitId)
+                    and not OpeningLaneClear(factory,point) then clear = false end
                 local pos = factory:GetPosition()
                 local dx, dz = math.abs(point[1]-pos[1]), math.abs(point[3]-pos[3])
                 if math.max(dx,dz) == 5 and math.min(dx,dz) <= 3 then
                     local shape = factory:GetBlueprint().Physics
-                    if shape and shape.SkirtSizeX == 8 and shape.SkirtSizeZ == 8 then return end
+                    if shape and shape.SkirtSizeX == 8 and shape.SkirtSizeZ == 8 then shared = true end
                 end
             end
         end
-        -- Allow one short, pathable approach within the original search radius.
+        -- Keep safe shared edges and the original first power sequence. Only
+        -- trade an occupied exit for an immediately buildable alternative.
         local limit = math.min(radius, reach + 1.75 + 0.01)
+        if shared then
+            if clear or GetGameTimeSeconds() < 100 or builder:IsUnitState('Moving') then return end
+            local economy = builder:GetBlueprint().Economy
+            if not economy or not economy.MaxBuildDistance then return end
+            -- Also stay inside the native approach range (2x2 skirt minus 0.01).
+            limit = math.min(radius, reach, economy.MaxBuildDistance + 1.99)
+        end
         if limit <= 0 then return end
         local _, site = PerimeterSite(brain, builder, data, state, limit, nil, id)
         return site

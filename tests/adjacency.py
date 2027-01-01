@@ -83,7 +83,8 @@ local owner=brain
 local function LandOwner()return owner end
 local ref={__index=function(t,k)return k end}
 local a,s={},{subrefLZbCoreBase=true}
-M28Map=setmetatable({GetLandOrWaterZoneData=function(p)return a,s end},ref)
+local zoneQueries=0
+M28Map=setmetatable({GetLandOrWaterZoneData=function(p)zoneQueries=zoneQueries+1 return a,s end},ref)
 M28Utilities={GetDistanceBetweenPositions=distance,IsTableEmpty=function(t)return not t end}
 M28Conditions={IsTargetNearActiveNukeTarget=function()return s.nuke end}
 local function IsBuildLocationBlockedByResources()return s.block end
@@ -108,7 +109,7 @@ local fallback={0,0,0}
 function GetPotentialAdjacencyLocations(b,id,pos,radius,cat,explicit,first)
  if cat then return {fallback} end
  if explicit.blocked then return {} end
- return {explicit.site}
+ return explicit.sites or {explicit.site}
 end
 function GetBlueprintAndLocationToBuild(b,u,action,category,radius,adjacent) return adjacent end
 """
@@ -133,6 +134,14 @@ local function pick(id,explicit,first)
  return GetPotentialAdjacencyLocations(brain,id or 'pgen',{1,0,1},32,32,explicit,first)[1]
 end
 assert(pick()==g.site)
+-- Beyond-bound anchor sites must not trigger land-zone lookups.
+zoneQueries=0
+assert(pick()==g.site)
+local nearbyQueries=zoneQueries
+g.sites={{1000,0,1000},g.site}
+zoneQueries=0
+assert(pick()==g.site and zoneQueries==nearbyQueries)
+g.sites=nil
 g.blocked=true assert(pick()==fac.site) g.blocked=false
 local checks=0
 local function gate(t,k,v,expected)

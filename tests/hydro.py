@@ -175,7 +175,10 @@ M28UnitInfo.refCategoryMex=40
 categories.COMMAND=6
 refActionBuildPower=4
 refActionBuildSecondPower=10
-function EntityCategoryContains(c,id)return c==5 and id=='tank' or c==6 and id=='acu' end
+function EntityCategoryContains(c,id)
+    return c==5 and id=='tank' or c==6 and id=='acu' or c==10 and id=='land'
+end
+plant.UnitId='land'
 plant.skirt=8
 function plant:IsPaused()return self.paused end
 function b:GetUnitsAroundPoint(c)
@@ -277,6 +280,32 @@ engineer.reach=3 assert(ordinary()~=fallback)
 decline(engineer,'trapped',true)
 fallback[1]=29
 engineer.reach=18
+function engineer:GetBlueprint()return {Economy={MaxBuildDistance=5}}end
+function engineer:IsUnitState(state)return self[state] or false end
+-- A native adjacency site must pass the same lane test as an alternative.
+-- All four factions use this common 8x8 land-factory skirt.
+factories={plant}
+for _, offset in {-5,5} do
+    fallback={plant.x+offset,0,plant.z}
+    now=99 assert(ordinary()==fallback,'preserve first power sequence')
+    now=100
+    decline(engineer,'Moving',true)
+    decline(engineer,'reach',3)
+    local p=ordinary()
+    assert(p~=fallback and math.abs(p[3]-plant.z)>=2.5,'native factory exit')
+    assert(M28Utilities.GetDistanceBetweenPositions(engineer:GetPosition(),p)<6.99,'immediate build only')
+    now=299
+end
+fallback={plant.x+5,0,plant.z+3}
+assert(ordinary()==fallback,'safe native shared edge')
+plant.RollOffPoint={fallback[1],0,fallback[3]}
+assert(ordinary()~=fallback,'active native roll-off point')
+plant.RollOffPoint=nil
+plant.UnitId='air'
+fallback={plant.x+5,0,plant.z}
+assert(ordinary()==fallback,'air factory has no land roll-off lane')
+plant.UnitId='land'
+fallback={29,0,1}
 -- Preserve both possible roll-off lanes, even before a rally point exists.
 factories={plant}
 for i=1,12 do

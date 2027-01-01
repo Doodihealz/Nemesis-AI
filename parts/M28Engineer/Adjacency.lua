@@ -153,17 +153,23 @@ do
                     -- Native explicit-anchor search still respects the queued
                     -- buildings, blacklists and reserved template sides.
                     if best then
+                        local half = M28UnitInfo.GetBuildingSize(id) * 0.5
                         for _, anchor in {best, backup} do
                             local sites = native(brain,id,origin,radius,nil,anchor,false)
                             -- Spend a T1 mex face on a factory only if there
                             -- is no upgraded extractor there to cap instead.
                             local protect = not EntityCategoryContains(M28UnitInfo.refCategoryT1Mex,anchor.UnitId)
                             local valid = {}
-                            local half = M28UnitInfo.GetBuildingSize(id) * 0.5
                             local factories = brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryLandFactory,anchor:GetPosition(),25,'Ally')
                             for _, p in sites do
-                                local _, cell = M28Map.GetLandOrWaterZoneData(p,true,brain.M28Team)
-                                if cell == state and distance(origin,p) <= bound
+                                -- Native anchor geometry can extend beyond this
+                                -- request's bound; reject it before mapping the zone.
+                                local cell
+                                if distance(origin,p) <= bound then
+                                    local _, site = M28Map.GetLandOrWaterZoneData(p,true,brain.M28Team)
+                                    cell = site
+                                end
+                                if cell == state
                                     and not IsBuildLocationBlockedByResources(data,half,p,protect)
                                     and not M28Conditions.IsTargetNearActiveNukeTarget(p,brain.M28Team,65) then
                                     local clear = true

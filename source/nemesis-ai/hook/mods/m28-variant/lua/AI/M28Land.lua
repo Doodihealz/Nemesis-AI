@@ -3,6 +3,123 @@
 -- @NEMESIS PART Battery
 
 
+-- Synchronize an immediate finishing shot. Units already outside actual
+-- firing range keep the ordinary approach, retreat and target decisions.
+do
+    local Intel = import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua')
+    local Owner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+    local tanks = M28UnitInfo.refCategoryMobileDFLand - M28UnitInfo.refCategorySkirmisher
+        - categories.COMMAND - categories.EXPERIMENTAL - categories.ENGINEER
+        - categories.SUBCOMMANDER - categories.ARTILLERY - categories.TECH3
+    local function owned(u, brain)
+        return M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain
+            and (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+            and not u[M28UnitInfo.refbSpecialMicroActive] and not u:IsUnitState('Attached')
+    end
+    local function ready(u, brain, now)
+        if not owned(u,brain) or not EntityCategoryContains(tanks,u.UnitId)
+            or u.NemesisRecovery or u.NemesisBattery or u[refoAssignedUnitToGuard] or u[refiRaidingTargetZone]
+            or u:GetFractionComplete() < 1 or u:GetHealth() < u:GetMaxHealth()*0.65
+            or now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100) < 8 then return false end
+        local queue = u[M28Orders.reftiLastOrders]
+        local first = queue and queue[1]
+        if queue and queue[2] or (first and (first.iM28AdvanceUntil or 0)>now) then return false end
+        local kind = first and first[M28Orders.subrefiOrderType]
+        return not first or kind == M28Orders.refiOrderIssueMove
+            or kind == M28Orders.refiOrderIssueAggressiveMove or kind == M28Orders.refiOrderIssueAttack
+    end
+    local function release(u,brain,now)
+        local q = u[M28Orders.reftiLastOrders]
+        -- The mark belongs to the exact accepted order, so replacements,
+        -- appended player/delegated work and new micro are never cancelled.
+        if q and q[1] and not q[2] and q[1].NemesisConverge == brain
+            and (q[1].iM28AdvanceUntil or 0) <= now and owned(u,brain) then
+            M28Orders.IssueTrackedClearCommands(u)
+        end
+    end
+    -- A second commander can draw fire from the exposed one. Against
+    -- a lone target keep normal range control and blast avoidance.
+    local function competingTarget(brain, contacts, target, point)
+        for _, other in contacts do
+            if other ~= target and Intel.Visible(brain,other)
+                and EntityCategoryContains(categories.COMMAND,other.UnitId)
+                and not other:IsUnitState('Attached') and not M28UnitInfo.IsUnitUnderwater(other)
+                and M28Utilities.GetDistanceBetweenPositions(other:GetPosition(),point) <= 65 then return true end
+        end
+        return false
+    end
+    function NemesisConvergeCommander(team, units, now)
+        local brain = Owner(team,M28Team,M28Map,M28Overseer)
+        if not brain or not brain.NemesisAI or not brain.M28AI or brain.BrainType ~= 'AI'
+            or brain.NemesisPersonality ~= 'nemesisai' or brain.Human or brain.M28Easy
+            or brain.NemesisFallback or brain.NemesisSeaUntil then return units end
+        local best, shooters, lowest = nil,nil,2400.01
+        local contacts = M28Team.tTeamData[team][M28Team.reftEnemyACUs] or {}
+        for _, target in contacts do
+            if units[2] and Intel.Visible(brain,target) and target:GetHealth() < lowest
+                and EntityCategoryContains(categories.COMMAND,target.UnitId)
+                and not target:IsUnitState('Attached') and not M28UnitInfo.IsUnitUnderwater(target) then
+                local shield = M28UnitInfo.GetCurrentAndMaximumShield(target,true)
+                local hp = target:GetHealth()+(shield or 0)
+                if hp < lowest and hp <= target:GetMaxHealth()*0.20 then
+                    local point = target:GetPosition()
+                    if not M28Conditions.IsTargetNearActiveNukeTarget(point,team,65) then
+                        local group, focusing = {},0
+                        for _, u in units do
+                            if ready(u,brain,now) and M28Utilities.GetDistanceBetweenPositions(u:GetPosition(),point)
+                                <= (u[M28UnitInfo.refiDFRange] or 0)-1 and not M28Logic.IsShotBlocked(u,target) then
+                                table.insert(group,u)
+                                local q = u[M28Orders.reftiLastOrders]
+                                local first = q and q[1]
+                                if first and first[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueAttack
+                                    and first[M28Orders.subrefoOrderUnitTarget] == target then focusing=focusing+1 end
+                            end
+                        end
+                        -- A pair already firing may finish through a little regen.
+                        -- This is still an immediate in-range shot, never a chase.
+                        if group[2] and (hp <= 1800 or focusing >= 2)
+                            and competingTarget(brain,contacts,target,point) then
+                            best,shooters,lowest = target,group,hp
+                        end
+                    end
+                end
+            end
+        end
+        if best then
+            local _, radius, death = M28UnitInfo.GetDeathWeaponDamageAOEAndTable(best)
+            if not radius or radius <= 0 or brain:GetUnitsAroundPoint(categories.COMMAND,best:GetPosition(),
+                math.max(radius,(death and death.NukeOuterRingRadius) or 0)+2,'Ally')[1] then best=nil end
+        end
+        local accepted, count
+        if best then
+            accepted, count = {}, 0
+            for _, u in shooters do
+                local old = u[M28Orders.reftiLastOrders]
+                local before = old and old[1]
+                M28Orders.IssueTrackedAttack(u,best,false,'NemConvergeACU',false)
+                local q = u[M28Orders.reftiLastOrders]
+                local first = q and q[1]
+                if first and not q[2] and first[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueAttack
+                    and first[M28Orders.subrefoOrderUnitTarget] == best then
+                    accepted[u],count = true,count+1
+                    if first ~= before then first.NemesisConverge = brain end
+                end
+            end
+        end
+        if count and count < 2 then accepted=nil end
+        local remaining
+        for i,u in units do
+            if accepted and accepted[u] then
+                if not remaining then remaining={} for j=1,i-1 do remaining[j]=units[j] end end
+            else
+                release(u,brain,now)
+                if remaining then table.insert(remaining,u) end
+            end
+        end
+        return remaining or units
+    end
+end
+
 -- Nemesis strategy, shared by standalone and mixed skirmishes.
 do
     local Strategy = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua')
@@ -1304,8 +1421,9 @@ do
             or state[M28Map.subrefbLZWantsDFSupport] then return units end
         local now = GetGameTimeSeconds()
         local shared = M28Team.tTeamData[team]
-        if now < 150 or now < (shared.NemesisNextWing or 0) or now < (state.NemesisNextRoute or 0)
-            or not LandOwner(team, M28Team, M28Map, M28Overseer) then return units end
+        if now < 150 or now < (shared.NemesisNextWing or 0) or now < (state.NemesisNextRoute or 0) then return units end
+        local owner = LandOwner(team, M28Team, M28Map, M28Overseer)
+        if not owner then return units end
         local goal = state[M28Map.reftClosestEnemyBase]
         if not goal or not M28Conditions.IsLocationInPlayableArea(goal)
             or M28Conditions.IsTargetNearActiveNukeTarget(goal, team, 65) then return units end
@@ -1314,7 +1432,6 @@ do
         else state.NemesisSmallWingCheck = now + 6 end
         local eligible = M28UnitInfo.refCategoryMobileDFLand - categories.EXPERIMENTAL - categories.ENGINEER
             - categories.COMMAND - categories.SUBCOMMANDER - categories.ARTILLERY
-        local owner = LandOwner(team, M28Team, M28Map, M28Overseer)
         local resourceRaid = ResourceRaidDuel(owner)
         local ready, veteran, rank = {}, nil, 0
         for _, unit in units do
@@ -1327,8 +1444,9 @@ do
                 local order = orders and orders[1]
                 local assignments = unit[M28UnitInfo.reftAssignedPlateauAndLandZoneByTeam]
                 local loc = assignments and assignments[team]
-                if brain.NemesisAI and not brain.Human and not brain.M28Easy and brain.NemesisPersonality ~= 'nemesisaiturtle'
-                    and loc and loc[1] == plateau and loc[2] == zone
+                if brain==owner and brain.NemesisPersonality ~= 'nemesisaiturtle'
+                    and not unit:IsUnitState('Attached') and not unit.NemesisRecovery and not unit.NemesisBattery
+                    and not (orders and orders[2]) and loc and loc[1] == plateau and loc[2] == zone
                     and (not order or ((order.iM28AdvanceUntil or 0) <= now and (order[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueMove
                         or order[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueAggressiveMove)))
                     and unit:GetFractionComplete() >= 1 and unit:GetHealth() >= unit:GetMaxHealth() * 0.7 then
@@ -1375,25 +1493,87 @@ do
         if table.getn(wing) < 3 then return units end
         -- Keep the main force on M28's current task. Each leg can be
         -- superseded immediately by contact, retreat or a new defence need.
-        shared.NemesisLastWing = now
-        shared.NemesisSalvo = nil
-        shared.NemesisNextWing = now + (resourceRaid and 55 or 32)
-        shared.NemesisLastSide = route.side
+        local function matches(order, kind, point)
+            local target = order and order[M28Orders.subreftOrderPosition]
+            return target and order[M28Orders.subrefiOrderType] == kind
+                and M28Utilities.GetDistanceBetweenPositions(target,point) < 1
+        end
+        local function unchanged(unit, queue, prefix)
+            if unit[M28Orders.reftiLastOrders] ~= queue or queue[table.getn(prefix)+1] then return false end
+            for i,order in prefix do
+                if queue[i] ~= order or (order.iM28AdvanceUntil or 0) > now then return false end
+            end
+            return true
+        end
+        local function controlled(unit)
+            return M28UnitInfo.IsUnitValid(unit) and unit:GetAIBrain() == owner
+                and (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
+                and not unit[M28UnitInfo.refbSpecialMicroActive] and not unit:IsUnitState('Attached')
+        end
+        local function clearRoute(unit, queue, prefix)
+            -- Clear only this attempt's exact accepted prefix. A transfer,
+            -- appended command, replacement or new micro keeps its own orders.
+            if controlled(unit) and unchanged(unit,queue,prefix) then M28Orders.IssueTrackedClearCommands(unit) end
+        end
+        local acceptedRoutes, acceptedCount = {},0
         for _, unit in wing do
-            local expiry = now + math.min(route.resource and 420 or 240, 20 + route.length / math.max(1, unit:GetBlueprint().Physics.MaxSpeed or 2))
-            M28Orders.IssueTrackedMove(unit, route[1], 1, false, 'Flank')
-            M28Orders.IssueTrackedAggressiveMove(unit, route[2], 1, true, 'Flank')
-            if route[3] then M28Orders.IssueTrackedAggressiveMove(unit, route[3], 1, true, 'Flank') end
             local orders = unit[M28Orders.reftiLastOrders]
-            if orders and orders[1] then
-                for _, order in orders do
-                    order.iM28AdvanceUntil = expiry
-                    order.NemesisWing = true
+            local previous = orders and orders[1]
+            M28Orders.IssueTrackedMove(unit, route[1], 1, false, 'Flank')
+            orders = unit[M28Orders.reftiLastOrders]
+            if orders and orders[1] ~= previous and not orders[2]
+                and matches(orders[1],M28Orders.refiOrderIssueMove,route[1]) then
+                local count = route[3] and 3 or 2
+                local prefix = {orders[1]}
+                local accepted = true
+                for i = 2, count do
+                    M28Orders.IssueTrackedAggressiveMove(unit, route[i], 1, true, 'Flank')
+                    if orders ~= unit[M28Orders.reftiLastOrders] or orders[i+1]
+                        or not matches(orders[i],M28Orders.refiOrderIssueAggressiveMove,route[i]) then
+                        accepted = false
+                        break
+                    end
+                    -- Appending must not replace an earlier accepted entry.
+                    for j,order in prefix do if orders[j] ~= order then accepted = false break end end
+                    if not accepted then break end
+                    prefix[i] = orders[i]
                 end
+                if accepted and unchanged(unit,orders,prefix) then
+                    acceptedRoutes[unit] = {queue=orders,prefix=prefix}
+                    acceptedCount = acceptedCount+1
+                else
+                    clearRoute(unit,orders,prefix)
+                end
+            end
+        end
+        for _,unit in wing do
+            local job = acceptedRoutes[unit]
+            if job and (not controlled(unit) or not unchanged(unit,job.queue,job.prefix)) then
+                acceptedRoutes[unit],acceptedCount = nil,acceptedCount-1
+                clearRoute(unit,job.queue,job.prefix)
+            end
+        end
+        if acceptedCount < 3 then
+            for _,unit in wing do
+                local job = acceptedRoutes[unit]
+                if job then clearRoute(unit,job.queue,job.prefix) end
+            end
+            return units
+        end
+        -- Only a complete three-unit wing earns the established route lease.
+        for _,unit in wing do
+            local job = acceptedRoutes[unit]
+            if job then
+                local expiry = now + math.min(route.resource and 420 or 240, 20 + route.length / math.max(1, unit:GetBlueprint().Physics.MaxSpeed or 2))
+                for _,order in job.prefix do order.iM28AdvanceUntil, order.NemesisWing = expiry,true end
                 shared.NemesisWingUntil = math.max(expiry, shared.NemesisWingUntil or 0)
                 sent[unit] = true
             end
         end
+        shared.NemesisLastWing = now
+        shared.NemesisSalvo = nil
+        shared.NemesisNextWing = now + (resourceRaid and 55 or 32)
+        shared.NemesisLastSide = route.side
         local main = {}
         for _, unit in units do
             if not sent[unit] then table.insert(main, unit) end
@@ -1502,6 +1682,8 @@ do
         local original = units
         local now = GetGameTimeSeconds()
         local shared = M28Team.tTeamData[team]
+        units=NemesisConvergeCommander(team,units,now)
+        if not units[1] then return end
         units=NemesisScreenRecovery(units)
         if not units[1] then return end
         units=NemesisScreenBattery(state,team,units,now)

@@ -1405,14 +1405,14 @@ M28UnitInfo.refbUnitStuckAlternating='M28UnitStckAlt'
 M28UnitInfo.IsUnitValid=function(u) return u and not u.Dead end
 for _,name in {'EXPERIMENTAL','ENGINEER','COMMAND','SUBCOMMANDER','ARTILLERY'} do categories[name]=1 end
 local screen=80
-M28Orders={bDontConsiderCombinedArmy=true,reftiLastOrders='M28OrdersLastOrders',subrefiOrderType='type',
-    subrefoOrderUnitTarget='target',refiOrderIssueMove=1,refiOrderIssueAggressiveMove=2}
+M28Orders={bDontConsiderCombinedArmy=true,reftiLastOrders='M28OrdersLastOrders',subrefiOrderType=1,
+    subreftOrderPosition=2,subrefoOrderUnitTarget=3,refiOrderIssueMove=1,refiOrderIssueAggressiveMove=4}
 local function move(u,p,kind,append)
-    local order={type=kind,point=p}
+    local order={kind,p}
     if append then table.insert(u.M28OrdersLastOrders,order) else u.M28OrdersLastOrders={order} end
 end
 M28Orders.IssueTrackedMove=function(u,p,_,append) move(u,p,1,append) end
-M28Orders.IssueTrackedAggressiveMove=function(u,p,_,append) move(u,p,2,append) end
+M28Orders.IssueTrackedAggressiveMove=function(u,p,_,append) move(u,p,4,append) end
 local function Ready(u,now)
     return not u.Dead and not u.M28LAMAAToG and not u.M28LRdTr and not u.M28UnitStckAlt and not u.M28UnitSpecialMicroActive
         and not (u.M28OrdersLastOrders and u.M28OrdersLastOrders[2]) and u:GetHealth() >= 70
@@ -1552,6 +1552,19 @@ test(legacyCalls==0,'failed raid does not fall back to middle')
 detour=false roster.NemesisNextWing=nil state.NemesisNextRoute=nil
 M28Map.iMapSize=512
 test(SplitWing({},state,1,1,1,fresh)==fresh and legacyCalls==1,'small map uses existing planner')
+state.NemesisNextRoute=nil roster.NemesisNextWing=nil fresh[1].attached=true
+test(SplitWing({},state,1,1,1,fresh)==fresh and legacyCalls==1,'large wing excludes cargo')
+fresh[1].attached=false fresh[1].M28OrdersLastOrders={{type=1},{type=2}}
+test(SplitWing({},state,1,1,1,fresh)==fresh and legacyCalls==1,'large wing keeps queued orders')
+fresh[1].M28OrdersLastOrders=nil state.NemesisNextRoute=nil roster.NemesisNextWing=nil
+PlanApproach=function()return {{100,0,0},{150,0,0},label=1,length=150,side=1} end
+for _,u in fresh do u.M28OrdersLastOrders={{1,{100,0,0}}} end
+M28Orders.IssueTrackedMove=function()end
+test(SplitWing({},state,1,1,1,fresh)==fresh and roster.NemesisNextWing==tick+6,'refused first step')
+for _,u in fresh do
+    test(not u.M28OrdersLastOrders[2] and not u.M28OrdersLastOrders[1].NemesisWing,'existing order unaltered')
+end
+
 """)
 
 check('wide solo front scope', r"""

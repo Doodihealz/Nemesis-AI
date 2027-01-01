@@ -2616,6 +2616,101 @@ do
 end
 
 
+-- Fund the first gun in a quiet outnumbered opening. Keep ownership,
+-- enhancement slots, existing work and the accepted order explicit.
+do
+    local Strategy=import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua')
+    local Intel=import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua')
+    local equipment=import('/lua/enhancementcommon.lua')
+    local normal=HaveTelesnipeAction
+    local guns={uel0001='HeavyAntiMatterCannon',ual0001='HeatSink',url0001='CoolingUpgrade',xsl0001='RateOfFire'}
+    local threats=(M28UnitInfo.refCategoryLandCombat+M28UnitInfo.refCategoryIndirect+M28UnitInfo.refCategoryPD)*categories.LAND+categories.COMMAND
+    local function private(brain)
+        if Strategy.LandOwner(brain.M28Team,M28Team,M28Map,M28Overseer)~=brain then return false end
+        local team=M28Team.tTeamData[brain.M28Team]
+        local friends=team[M28Team.subreftoFriendlyHumanAndAIBrains]
+        if not friends or friends[1]~=brain then return false end
+        for key in friends do if key~=1 then return false end end
+        local enemies=team[M28Team.subreftoEnemyBrains]
+        if not enemies or not enemies[1] or not enemies[2] then return false end
+        local seen,count={},0
+        for key,enemy in enemies do
+            if (key~=1 and key~=2 and key~=3) or not enemy or enemy.M28IsDefeated or enemy.NemesisRetired
+                or (enemy.IsDefeated and enemy:IsDefeated()) or not enemy.GetArmyIndex then return false end
+            local army=enemy:GetArmyIndex()
+            if not army or seen[army] then return false end
+            for other in seen do if not IsAlly(army,other) then return false end end
+            seen[army],count=true,count+1
+        end
+        return count==2 or count==3
+    end
+    local function opening(acu,data,state,brain,team,plateau,now)
+        if now<162 or now>420 or not brain or not brain.NemesisAI or brain.NemesisPersonality~='nemesisai'
+            or brain.Human or brain.BrainType=='Human' or brain.M28Easy or brain.NemesisCloseFront==nil
+            or brain.NemesisPass or brain.NemesisFallback or brain.NemesisSeaUntil or brain.NemesisWithdraw
+            or team~=brain.M28Team or not plateau or plateau<=0 or not data or not state
+            or data[M28Map.subrefbPacifistArea] or state[M28Map.subrefLZbSharedHumanBase]
+            or not M28UnitInfo.IsUnitValid(acu) or not EntityCategoryContains(categories.COMMAND,acu.UnitId)
+            or not guns[acu.UnitId] or now<(acu.NemesisGunCheck or 0)
+            or (brain[M28Overseer.refiDistanceToNearestEnemyBase] or 9999)>=480
+            or not brain[M28Map.refbCanPathToEnemyBaseWithLand] then return false end
+        if acu:GetAIBrain()~=brain or not (M28Orders.bDontConsiderCombinedArmy or acu.M28Active)
+            or acu.NemesisEngineering or acu.NemesisEvacuation or acu[M28UnitInfo.refbSpecialMicroActive]
+            or (acu.NemesisCrossfire and now<acu.NemesisCrossfire.expires)
+            or now<(brain.NemesisScreenUntil or 0) or state[M28Map.subrefbDangerousEnemiesInThisLZ]
+            or acu:IsPaused() or acu[refbACUSnipeModeActive] then return false end
+        for _,name in {'Enhancing','Attached','Building','Upgrading','Teleporting','Reclaiming','Capturing','Repairing'} do
+            if acu:IsUnitState(name) then return false end
+        end
+        local orders=acu[M28Orders.reftiLastOrders]
+        if orders and (orders[2] or (orders[1] and orders[1][M28Orders.subrefiOrderType]~=M28Orders.refiOrderIssueMove)) then return false end
+        if now-(acu[refiTimeLastWantedToRun] or -100)<20 or M28UnitInfo.GetUnitHealthPercent(acu)<0.9
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryMex)<5 or brain:GetCurrentUnits(M28UnitInfo.refCategoryLandFactory)<2
+            or not private(brain) then return false end
+        acu.NemesisGunCheck=now+3
+        local id=guns[acu.UnitId]
+        if acu:HasEnhancement(id) then acu.NemesisGunCheck=421 return false end
+        local upgrades=acu:GetBlueprint().Enhancements
+        local e=upgrades and upgrades[id]
+        if not e or not e.Slot or type(e.BuildTime)~='number' or not (e.BuildTime>0) or e.Prerequisite
+            or type(e.BuildCostMass)~='number' or not (e.BuildCostMass>0)
+            or type(e.BuildCostEnergy)~='number' or not (e.BuildCostEnergy>0) then return false end
+        local buildRate=acu:GetBuildRate()
+        if type(buildRate)~='number' or not (buildRate>0) then return false end
+        local rate=buildRate/e.BuildTime
+        if rate<=0 or brain:GetEconomyIncome('ENERGY')*10<0.92*e.BuildCostEnergy*rate
+            or brain:GetEconomyIncome('MASS')*10<1.4*e.BuildCostMass*rate
+            or brain:GetEconomyStored('MASS')<e.BuildCostMass*0.20
+            or brain:GetEconomyStored('ENERGY')<e.BuildCostEnergy*rate*7
+            or brain:GetEconomyStoredRatio('ENERGY')<0.5 then return false end
+        local installed=equipment.GetEnhancements(acu:GetEntityId())
+        local disabled=equipment.GetRestricted()
+        if (installed and installed[e.Slot]) or (disabled and disabled[id])
+            or not M28Conditions.SafeToUpgradeUnit(acu) then return false end
+        local radius=math.max(55,1/rate+20)
+        for _,enemy in brain:GetUnitsAroundPoint(threats,acu:GetPosition(),radius,'Enemy') do
+            if Intel.Visible(brain,enemy) then return false end
+        end
+        local previous=orders and orders[1]
+        M28Orders.IssueTrackedEnhancement(acu,id,false,'NemOpeningGun')
+        local nextOrders=acu[M28Orders.reftiLastOrders]
+        local first=nextOrders and nextOrders[1]
+        if first and first~=previous and not nextOrders[2]
+            and first[M28Orders.subrefiOrderType]==M28Orders.refiOrderEnhancement
+            and first[M28Orders.subrefsOrderBlueprint]==id then
+            first.NemesisOpeningGun=true
+            acu.NemesisGunCheck=now+30
+            return true
+        end
+        return false
+    end
+    HaveTelesnipeAction=function(acu,data,state,brain,team,plateau,zone)
+        if opening(acu,data,state,brain,team,plateau,GetGameTimeSeconds()) then return true end
+        return normal(acu,data,state,brain,team,plateau,zone)
+    end
+end
+-- End quiet opening gun policy.
+
 -- Nemesis optional fighter shelter 410: native evasion retains priority.
 do
     local cover = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').FighterCover

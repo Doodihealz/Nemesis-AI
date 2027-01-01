@@ -163,15 +163,14 @@ function GetUnitPlateauAndLandZoneOverride(oUnit)
                             local iClosestUnpathableLZRef
                             local iCurLZDist
                             for iLandZone, tAltLZData in M28Map.tAllPlateaus[iPossiblePlateau][M28Map.subrefPlateauLandZones] do
-                                iCurLZDist = M28Utilities.GetDistanceBetweenPositions(tAltLocation, M28Map.tAllPlateaus[iPossiblePlateau][M28Map.subrefPlateauLandZones][iLandZone][M28Map.subrefMidpoint])
-
+                                local midpoint = tAltLZData[M28Map.subrefMidpoint]
+                                iCurLZDist = M28Utilities.GetDistanceBetweenPositions(tAltLocation, midpoint)
                                 if iCurLZDist < iClosestLZDist then
-                                    if bDebugMessages == true then LOG(sFunctionRef..': Can we path from alt location to midpoint of land zone '..iLandZone..' with iCurLZDist='..iCurLZDist..'='..tostring(NavUtils.CanPathTo(M28Map.refPathingTypeLand, tAltLocation, M28Map.tAllPlateaus[iPossiblePlateau][M28Map.subrefPlateauLandZones][M28Map.subrefMidpoint]))) end
-                                    if NavUtils.CanPathTo(M28Map.refPathingTypeLand, tAltLocation, M28Map.tAllPlateaus[iPossiblePlateau][M28Map.subrefPlateauLandZones][M28Map.subrefMidpoint]) then
-                                        if iCurLZDist < iClosestLZDist then
-                                            iClosestLZDist = iCurLZDist
-                                            iPossibleLZ = iLandZone
-                                        end
+                                    local reachable = NavUtils.CanPathTo(M28Map.refPathingTypeLand, tAltLocation, midpoint)
+                                    if bDebugMessages == true then LOG(sFunctionRef..': Land zone '..iLandZone..' distance '..iCurLZDist..' pathable '..tostring(reachable)) end
+                                    if reachable then
+                                        iClosestLZDist = iCurLZDist
+                                        iPossibleLZ = iLandZone
                                     elseif not(iPossibleLZ) and iCurLZDist < iClosestUnpathableLZDist then
                                         iClosestUnpathableLZDist = iCurLZDist
                                         iClosestUnpathableLZRef = iLandZone
