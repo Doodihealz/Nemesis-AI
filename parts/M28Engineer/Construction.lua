@@ -952,20 +952,8 @@ do
     -- only claim a free side of a completed, owned hydro in this zone.
     local hydroRequest
 
-    -- Native adjacency can already touch a factory while occupying its exit.
-    -- Apply the same lane test before preserving that site or proposing another.
-    local function OpeningLaneClear(factory, point)
-        if not M28UnitInfo.IsUnitValid(factory) then return true end
-        local center = factory:GetPosition()
-        if math.abs(point[1]-center[1]) <= 7 and math.abs(point[3]-center[3]) < 2.5 then return false end
-        local exit = factory.RollOffPoint
-        return not (exit and exit[1] and exit[3]
-            and M28Utilities.GetDistanceBetweenPositions(exit,point) < 4.5)
-    end
-
-    -- Storage and T1 power both use 2x2 skirts. Opening orders supply the
-    -- exact generator blueprint the builder has already selected.
-    local function PerimeterSite(brain, builder, data, state, radius, gun, openingPower)
+    -- Hydro storage and artillery retrofits use the same 2x2 perimeter search.
+    local function PerimeterSite(brain, builder, data, state, radius, gun)
         local team = brain.M28Team
         if not data or not state or not brain.NemesisAI
             or brain.NemesisFallback or M28Utilities.bLoudModActive or M28Utilities.bQuietModActive
@@ -974,7 +962,7 @@ do
             or (state[M28Map.refiEnemyAirToGroundThreat] or 0) > 0
             or LandOwner(team, M28Team, M28Map, M28Overseer) ~= brain
             or not (M28Orders.bDontConsiderCombinedArmy or builder.M28Active) then return end
-        local id = openingPower or M28Factory.GetBlueprintThatCanBuildOfCategory(brain,
+        local id = M28Factory.GetBlueprintThatCanBuildOfCategory(brain,
             gun and M28UnitInfo.refCategoryT1Power or M28UnitInfo.refCategoryEnergyStorage * categories.TECH1,
             builder, false, false, true)
         if not id then return end
@@ -983,7 +971,7 @@ do
         local distance = M28Utilities.GetDistanceBetweenPositions
         local origin = builder:GetPosition()
         local reach = BuildReach(builder, id)
-        local home = (gun or openingPower) and brain.NemesisCloseFront and M28Map.GetPlayerStartPosition(brain)
+        local home = gun and brain.NemesisCloseFront and M28Map.GetPlayerStartPosition(brain)
         local goal = home and ((brain.NemesisPass and brain.NemesisPass.goal) or state[M28Map.reftClosestEnemyBase])
         local best, limit = nil, math.min(radius or 48, 48)
         local function consider(x, z, factories)
@@ -1008,36 +996,24 @@ do
             end
             for _, factory in factories do
                 local exit = factory.RollOffPoint
-                -- A rally change can switch the active X exit. Protect both
-                -- center lanes even when RollOffPoint is still unset.
-                if openingPower then
-                    if not OpeningLaneClear(factory,point) then return end
-                elseif exit and exit[1] and exit[3] and distance(exit,point) < 3.5 then return end
+                if exit and exit[1] and exit[3] and distance(exit,point) < 3.5 then return end
             end
-            if openingPower and M28Conditions.AreMobileLandUnitsInRect(Rect(x-1.5, z-1.5, x+1.5, z+1.5)) then return end
             if (reach and d <= reach) or builder:CanPathTo(point) then best, limit = point, d end
         end
         local targets
-        if openingPower then
-            targets = brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryLandFactory + M28UnitInfo.refCategoryAirFactory,
-                origin, limit + 6, 'Ally')
-        elseif gun then
+        if gun then
             targets = {gun}
         else
             targets = EntityCategoryFilterDown(M28UnitInfo.refCategoryHydro,
                 state[M28Map.subreftoLZOrWZAlliedUnits] or {})
         end
-        -- The generator can start alongside a factory already going up.
-        -- Hydro storage and artillery power still require a finished anchor.
-        local minProgress = openingPower and 0.05 or 1
         for _, target in targets do
             if M28UnitInfo.IsUnitValid(target) and target:GetAIBrain() == brain
-                and target:GetFractionComplete() >= minProgress and not target:IsUnitState('Upgrading') then
+                and target:GetFractionComplete() >= 1 and not target:IsUnitState('Upgrading') then
                 local pos, shape = target:GetPosition(), target:GetBlueprint().Physics
                 local size = shape and shape.SkirtSizeX
                 local eligible
-                if openingPower then eligible = size == 8 and not target:IsPaused()
-                elseif gun then eligible = size == 8 or size == 2
+                if gun then eligible = size == 8 or size == 2
                 else eligible = size == 6 end
                 if eligible and size == shape.SkirtSizeZ
                     and distance(origin, pos) < limit + size then
@@ -1055,62 +1031,6 @@ do
             end
         end
         if best then return id, best end
-    end
-
-    -- Change only the location of an ordinary T1 generator that the
-    -- opening already requested. Never call an expansion crew back home.
-    local function OpeningPowerSite(brain, builder, id, point, radius)
-        if not brain.NemesisAI or brain.NemesisPersonality ~= 'nemesisai' or brain.NemesisFallback
-            or not EntityCategoryContains(M28UnitInfo.refCategoryT1Power, id)
-            or __blueprints[id].Adjacency ~= 'T1PowerGeneratorAdjacencyBuffs'
-            or not M28UnitInfo.IsUnitValid(builder) or builder:GetAIBrain() ~= brain
-            or GetGameTimeSeconds() < (brain.NemesisScreenUntil or 0) then return end
-        local origin = builder:GetPosition()
-        local data, state = M28Map.GetLandOrWaterZoneData(origin, true, brain.M28Team)
-        if not state or not state[M28Map.subrefLZbCoreBase] or state[M28Map.subrefbEnemiesInThisOrAdjacentLZ]
-            or not M28Utilities.IsTableEmpty(state[M28Map.subreftoAllNearbyEnemyT2ArtiUnits]) then return end
-        local reach = BuildReach(builder, id)
-        if not reach then return end
-        -- Leave the roll-off order alone when nearby generators already
-        -- crowd an engineer on a land factory pad.
-        if not EntityCategoryContains(categories.COMMAND, builder.UnitId) then
-            for _, factory in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryLandFactory, origin, 6, 'Ally') do
-                if M28UnitInfo.IsUnitValid(factory) then
-                    local pos = factory:GetPosition()
-                    if math.abs(origin[1]-pos[1]) < 4 and math.abs(origin[3]-pos[3]) < 4
-                        and brain:GetNumUnitsAroundPoint(M28UnitInfo.refCategoryT1Power, origin, 4, 'Ally') > 0 then return end
-                end
-            end
-        end
-        -- Native adjacency searches can return a generic fallback. Preserve
-        -- a real shared edge between the 2x2 generator and an 8x8 factory.
-        local production = M28UnitInfo.refCategoryLandFactory + M28UnitInfo.refCategoryAirFactory
-        local shared, clear = false, true
-        for _, factory in brain:GetUnitsAroundPoint(production, point, 8, 'Ally') do
-            if M28UnitInfo.IsUnitValid(factory) and factory:GetAIBrain() == brain then
-                if EntityCategoryContains(M28UnitInfo.refCategoryLandFactory,factory.UnitId)
-                    and not OpeningLaneClear(factory,point) then clear = false end
-                local pos = factory:GetPosition()
-                local dx, dz = math.abs(point[1]-pos[1]), math.abs(point[3]-pos[3])
-                if math.max(dx,dz) == 5 and math.min(dx,dz) <= 3 then
-                    local shape = factory:GetBlueprint().Physics
-                    if shape and shape.SkirtSizeX == 8 and shape.SkirtSizeZ == 8 then shared = true end
-                end
-            end
-        end
-        -- Keep safe shared edges and the original first power sequence. Only
-        -- trade an occupied exit for an immediately buildable alternative.
-        local limit = math.min(radius, reach + 1.75 + 0.01)
-        if shared then
-            if clear or GetGameTimeSeconds() < 100 or builder:IsUnitState('Moving') then return end
-            local economy = builder:GetBlueprint().Economy
-            if not economy or not economy.MaxBuildDistance then return end
-            -- Also stay inside the native approach range (2x2 skirt minus 0.01).
-            limit = math.min(radius, reach, economy.MaxBuildDistance + 1.99)
-        end
-        if limit <= 0 then return end
-        local _, site = PerimeterSite(brain, builder, data, state, limit, nil, id)
-        return site
     end
 
     local function StorageSite(brain, builder, data, state, radius)
@@ -1696,12 +1616,6 @@ do
         end
         local id, point = industrySite(brain,unit,action,category,radius,adjacency,
             origin,queued,neighbour,buildable,cheapest,zone,state,nested,blueprint)
-        if id and point and brain.NemesisAI and unit and radius and not nested and not origin
-            and not queued and not neighbour and not blueprint and GetGameTimeSeconds() < 300
-            and (action == refActionBuildPower or action == refActionBuildSecondPower
-                or (not action and EntityCategoryContains(categories.COMMAND, unit.UnitId))) then
-            point = OpeningPowerSite(brain, unit, id, point, radius) or point
-        end
         if id and point and EntityCategoryContains(M28UnitInfo.refCategoryMex,id) and NemesisMexUnsafe(brain,point) then return nil,nil end
         -- Spend the T1 defense budget on the Seeker line. Decline the
         -- Erupter before reserving a site or assigning its assistants.

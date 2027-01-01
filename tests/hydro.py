@@ -149,188 +149,168 @@ print('Passed hydro policy',checks,'safety gates, twelve slots, blocked sites, q
 """
 subprocess.run([os.environ['VM'], '/dev/stdin'],input=setup+body+cases,text=True,check=True)
 
-# Use the native queue and area keys because the standalone runtime inlines them.
+# Test both the mixed hook and standalone (which inlines action and map keys).
 opening = """
-M28Map.subrefLZbCoreBase='ZCore'
 M28Map.subrefLZbSharedHumanBase='SHmCr'
 M28Map.subrefbDangerousEnemiesInThisLZ='HasDangEnemy'
-M28Map.subrefbEnemiesInThisOrAdjacentLZ='NearbyEnemies'
-M28Map.subrefbLZWantsDFSupport='LZWantsDFSupport'
-M28Map.refiEnemyAirToGroundThreat='EnA2GT'
 M28Map.subrefbPacifistArea='PacAre'
-M28Map.subreftoAllNearbyEnemyT2ArtiUnits='NrEnT2A'
 M28Map.subrefQueuedBuildings='QBByBP'
 M28Map.subrefBuildingID=2
 M28Map.subrefBuildingLocation=3
 M28Map.subrefPrimaryBuilder=5
-base.ZCore=true
 base.QBByBP=queue
 now=90
 b.NemesisPersonality='nemesisai'
-M28Utilities.IsTableEmpty=function(t)return not t or not t[1] end
 M28UnitInfo.refCategoryT1Power=5
+M28UnitInfo.refCategoryT2Power=6
 M28UnitInfo.refCategoryLandFactory=10
 M28UnitInfo.refCategoryAirFactory=20
 M28UnitInfo.refCategoryMex=40
-categories.COMMAND=6
+M28UnitInfo.refCategoryMassFab=50
+categories={TECH1=2,COMMAND=8,STRUCTURE=1,SILO=1,SHIELD=1,ARTILLERY=1,TECH2=1,RADAR=1,OPTICS=1}
 refActionBuildPower=4
 refActionBuildSecondPower=10
+refActionBuildThirdPower=20
+refActionBuildSecondLandFactory=9
+refActionBuildTML=12
 function EntityCategoryContains(c,id)
-    return c==5 and id=='tank' or c==6 and id=='acu' or c==10 and id=='land'
+    return c==11 and (id=='tank' or id=='two') or c==8 and id=='acu' or c==10 and id=='land'
+        or c==30 and (id=='land' or id=='air') or c==40 and id=='mex'
+        or c==categories.RADAR*categories.TECH1 and id=='radar'
+        or c==M28UnitInfo.refCategoryLandFactory*categories.TECH1 and id=='land'
 end
 plant.UnitId='land'
 plant.skirt=8
-function plant:IsPaused()return self.paused end
-function b:GetUnitsAroundPoint(c)
-    if c==30 then return {plant} end
-    assert(c==10)
-    return factories
-end
-function b:GetNumUnitsAroundPoint(c,o,r)
-    assert(c==5 and o==engineer.pos and r==4)
-    return base.nearbyPower or 0
-end
+function b:GetUnitsAroundPoint()return units end
+function b:GetEconomyStored()return self.energy or 500 end
+function b:GetEconomyTrend()return self.trend or 1 end
+function b:CanBuildStructureAt(id,p)return not blocked[key(p)] end
+function M28Map.GetPlayerStartPosition()return {10,0,1} end
 function BuildReach()return engineer.reach or 6 end
+function CanBuildAtLocation(brain,id,p)return not base.blacklist end
+function Benefits(family,id)
+    if family=='storage' then return 0.1 end
+    if family and (id=='land' or id=='air' or id=='mex' or id=='radar') then return 0.2 end
+    return 0
+end
 __blueprints.tank.Adjacency='T1PowerGeneratorAdjacencyBuffs'
+__blueprints.two={Adjacency='T2PowerGeneratorAdjacencyBuffs',Physics={SkirtSizeX=6,SkirtSizeZ=6}}
 engineer.UnitId='eng'
 function Rect(x1,z1,x2,z2)return {x1,z1,x2,z2} end
 function M28Conditions.AreMobileLandUnitsInRect(rect)return base.occupied end
-local fallback={15,0,1}
-function GetBlueprintAndLocationToBuild()return 'tank',fallback end
+local id,fallback='tank',{15,0,1}
+function GetBlueprintAndLocationToBuild()return id,fallback end
 """
 
 opening_cases = """
-local function pick(action,by,origin,queued,neighbour,nested,override)
-    local id,p=GetBlueprintAndLocationToBuild(b,engineer,action,5,24,by,origin,queued,neighbour,nil,nil,
+local function pick(action,origin,queued,neighbour,nested,override)
+    local bp,p=GetBlueprintAndLocationToBuild(b,engineer,action,5,24,nil,origin,queued,neighbour,nil,nil,
         area,base,nested,override)
-    assert(id=='tank')
+    assert((bp==id and p) or (not bp and not p))
     return p
 end
-local function ordinary()return pick(4,1)end
+local function ordinary()return pick(4)end
 local first=ordinary()
-assert(first~=fallback and first[3]==5 and math.abs(first[1]-10)==1)
-assert(pick(10,1)~=fallback and pick(8)==fallback)
-assert(pick(4,nil,first)==fallback and pick(4,nil,nil,true)==fallback)
-assert(pick(4,nil,nil,false,plant)==fallback and pick(4,nil,nil,nil,nil,true)==fallback)
-assert(pick(4,nil,nil,nil,nil,nil,'tank')==fallback)
-now=300 assert(ordinary()==fallback) now=299
-local function decline(t,k,temp)
-    local old=t[k] t[k]=temp assert(ordinary()==fallback,k) t[k]=old
+assert(first and first~=fallback and first[3]==5 and math.abs(first[1]-10)==1)
+assert(pick(10)~=fallback and pick(20)~=fallback and pick(8)==fallback)
+assert(pick(4,first)==fallback and pick(4,nil,true)==fallback and pick(4,nil,nil,plant)==fallback)
+assert(pick(4,nil,nil,nil,true)==fallback and pick(4,nil,nil,nil,nil,'tank')==fallback)
+for _,t in {99,100,299,300,500,600,1200} do now=t assert(ordinary()~=fallback) end
+local function check(t,k,temp,want)
+    local old=t[k] t[k]=temp assert(ordinary()==want,k) t[k]=old
 end
-decline(b,'NemesisAI',false)
-decline(b,'NemesisFallback',true)
-decline(b,'NemesisPersonality','other')
-decline(b,'NemesisScreenUntil',350)
-decline(base,'ZCore',false)
-decline(base,'NearbyEnemies',true)
-decline(base,'NrEnT2A',{1})
-decline(base,'SHmCr',true)
-decline(base,'HasDangEnemy',true)
-decline(base,'nuke',true)
-decline(base,'occupied',true)
-decline(base,'resources',true)
-decline(plant,'owner',{})
-decline(plant,'completion',0.04)
-plant.completion=0.05 assert(ordinary()~=fallback) plant.completion=nil
-decline(plant,'paused',true)
-decline(plant,'upgrading',true)
-decline(plant,'skirt',6)
-decline(engineer,'M28Active',false)
-decline(__blueprints.tank,'Adjacency',nil)
-decline(__blueprints.tank,'Adjacency','OtherFamily')
-decline(engineer,'dead',true)
-decline(__blueprints.tank.Physics,'SkirtSizeX',4)
+check(b,'NemesisAI',false,fallback)
+check(b,'Human',true,fallback)
+check(b,'NemesisFallback',true,fallback)
+check(b,'NemesisPersonality','other',fallback)
+check(engineer,'M28Active',false,fallback)
+check(engineer,'dead',true,fallback)
+check(__blueprints.tank,'Adjacency',nil,fallback)
+check(__blueprints.tank,'Adjacency','OtherFamily',fallback)
+check(__blueprints.tank.Physics,'SkirtSizeX',4,fallback)
 owner=nil assert(ordinary()==fallback) owner=b
+id='three' assert(ordinary()==fallback) id='tank'
+check(area,'PacAre',true)
+check(base,'SHmCr',true)
+check(base,'HasDangEnemy',true)
+check(base,'nuke',true)
+check(base,'occupied',true)
+check(base,'resources',true)
+check(base,'blacklist',true)
+check(plant,'owner',{})
+check(plant,'completion',0.95)
+check(plant,'upgrading',true)
+check(plant,'UnitId','generator')
+check(plant,'skirt',7)
 queue[1]={[2]='tank',[3]=first,[5]=engineer}
 assert(key(ordinary())~=key(first))
 queue[1]=nil
-factories={plant}
 plant.RollOffPoint={10,0,7}
 local other=ordinary()
-assert(other==fallback or M28Utilities.GetDistanceBetweenPositions(other,plant.RollOffPoint)>=4.5)
+assert(other and M28Utilities.GetDistanceBetweenPositions(other,plant.RollOffPoint)>=4.5)
 plant.RollOffPoint=nil
-engineer.pos={8,0,10}
-assert(ordinary()~=fallback)
-decline(base,'nearbyPower',1)
-engineer.pos=nil
-factories={}
-decline(engineer,'reach',2)
--- Two in-range sites cost the same walk, even on a short front.
-fallback[1]=11
-assert(ordinary()~=fallback)
-fallback[1]=15
-M28Overseer.refiDistanceToNearestEnemyBase='M28ODistToNearestEnemyBase'
-b.M28ODistToNearestEnemyBase=250
-assert(ordinary()~=fallback)
-b.M28ODistToNearestEnemyBase=nil
--- The commander can get a generic site even with adjacency requested.
 engineer.UnitId='acu'
-assert(pick(nil,1)~=fallback and pick(nil)~=fallback)
-fallback={13,0,5}
-assert(pick(nil,1)==fallback and pick(nil)==fallback)
-fallback={15,0,5}
-assert(pick(nil,1)~=fallback)
-fallback={15,0,1}
-engineer.reach=3
-assert(pick(nil,1)~=fallback)
-engineer.trapped=true assert(pick(nil,1)==fallback) engineer.trapped=false
-engineer.reach=2 assert(pick(nil,1)==fallback)
+assert(pick(nil) and pick(nil)~=fallback)
+engineer.pos={10,0,-20}
+assert(pick(nil) and pick(nil)~=fallback,'beyond native commander radius')
+check(engineer,'trapped',true)
+engineer.pos={10,0,-90}
+assert(not ordinary(),'leave a distant expansion worker in its own area')
+engineer.pos=nil
 engineer.UnitId='eng'
-engineer.reach=3 assert(ordinary()~=fallback)
-decline(engineer,'trapped',true)
-fallback[1]=29
-engineer.reach=18
-function engineer:GetBlueprint()return {Economy={MaxBuildDistance=5}}end
-function engineer:IsUnitState(state)return self[state] or false end
--- A native adjacency site must pass the same lane test as an alternative.
--- All four factions use this common 8x8 land-factory skirt.
-factories={plant}
-for _, offset in {-5,5} do
-    fallback={plant.x+offset,0,plant.z}
-    now=99 assert(ordinary()==fallback,'preserve first power sequence')
-    now=100
-    decline(engineer,'Moving',true)
-    decline(engineer,'reach',3)
-    local p=ordinary()
-    assert(p~=fallback and math.abs(p[3]-plant.z)>=2.5,'native factory exit')
-    assert(M28Utilities.GetDistanceBetweenPositions(engineer:GetPosition(),p)<6.99,'immediate build only')
-    now=299
+local function perimeter(kind,count)
+    plant.UnitId=kind
+    for i=1,count do
+        local p=ordinary()
+        assert(p and p~=fallback and not blocked[key(p)])
+        local x,z=math.abs(p[1]-10),math.abs(p[3]-10)
+        assert((x==5 and (z==1 or z==3)) or (z==5 and (x==1 or x==3)))
+        assert(kind~='land' or z>=3)
+        blocked[key(p)]=true
+    end
+    assert(not ordinary(),'all eligible faces filled')
+    blocked={}
 end
-fallback={plant.x+5,0,plant.z+3}
-assert(ordinary()==fallback,'safe native shared edge')
-plant.RollOffPoint={fallback[1],0,fallback[3]}
-assert(ordinary()~=fallback,'active native roll-off point')
-plant.RollOffPoint=nil
-plant.UnitId='air'
-fallback={plant.x+5,0,plant.z}
-assert(ordinary()==fallback,'air factory has no land roll-off lane')
+perimeter('land',12)
+perimeter('air',16)
 plant.UnitId='land'
-fallback={29,0,1}
--- Preserve both possible roll-off lanes, even before a rally point exists.
-factories={plant}
-for i=1,12 do
-    local p=ordinary()
-    assert(p~=fallback and math.abs(p[3]-10)>=3)
-    blocked[key(p)]=true
-end
-assert(ordinary()==fallback)
+id='two'
+local p=ordinary()
+assert(p and p~=fallback and p[3]==3,'6x6 generator on 8x8 factory')
+blocked[key({9,0,3})]=true
+blocked[key({11,0,3})]=true
+assert(ordinary()[1]==10 and ordinary()[3]==3,'use the centre if both outer offsets are blocked')
 blocked={}
-factories={}
-for i=1,16 do
-    local p=ordinary()
-    assert(p~=fallback and not blocked[key(p)])
-    local x,z=math.abs(p[1]-10),math.abs(p[3]-10)
-    assert((x==5 and (z==1 or z==3)) or (z==5 and (x==1 or x==3)))
-    blocked[key(p)]=true
-end
-assert(ordinary()==fallback)
-print('Passed opening power, factory edges, lanes, ownership, orders and fallback')
+check(plant,'UnitId','radar')
+plant.upgrading=true
+assert(ordinary(),'factory keeps its skirt during upgrades')
+plant.upgrading=false
+queue[1]={[2]='two',[3]=p,[5]=engineer}
+local next=ordinary()
+assert(next and math.abs(next[3]-p[3])>=6,'reserve the full T2 skirt')
+queue[1]=nil
+plant.skirt=2 plant.UnitId='mex'
+assert(not ordinary(),'reserve mex caps from large generators')
+id='tank' assert(ordinary()~=fallback and ordinary())
+local spare=setmetatable({x=24,z=10},{__index=plant})
+spare.AdjacentUnits={}
+units={plant,spare}
+assert(ordinary()[1]==10,'nearby extractor first')
+plant.AdjacentUnits={{},{}}
+assert(ordinary()[1]>=22,'leave room for mass storage')
+plant.AdjacentUnits=nil units={plant}
+plant.UnitId='storage'
+function plant:GetBlueprint()return {Physics={SkirtSizeX=2,SkirtSizeZ=2},Adjacency='storage'} end
+plant.ConsumptionActive=true assert(ordinary())
+plant.ConsumptionActive=false assert(not ordinary())
+b.energy=0 assert(not ordinary())
+b.trend=-1 assert(ordinary()==fallback,'emergency power when the base has no viable anchor')
+fallback={200,0,200} assert(not ordinary(),'no remote emergency order')
+print('Passed T1/T2 power edges, recipient bonuses, ownership, lanes, reservations and T3 isolation')
 """
 for layout in ('lua/AI','hook/mods/m28-variant/lua/AI'):
     emitted=(mod/layout/'M28Engineer.lua').read_text()
-    start=emitted.index('    local hydroRequest')
-    placement=emitted[start:emitted.index('    local function StorageSite',start)]
-    start=emitted.index('    local industrySite = GetBlueprintAndLocationToBuild', start)
-    wrapper=emitted[start:emitted.index('    local highValue = HighValueReclaimOrder',start)]
-    subprocess.run([os.environ['VM'], '/dev/stdin'], input=setup+opening+placement+wrapper+opening_cases,
+    start=emitted.index('    local function ClearPowerPad')
+    placement=emitted[start:emitted.index('    local function NeighbourTypes',start)]
+    subprocess.run([os.environ['VM'], '/dev/stdin'], input=setup+opening+placement+opening_cases,
                    text=True,check=True,timeout=20)
