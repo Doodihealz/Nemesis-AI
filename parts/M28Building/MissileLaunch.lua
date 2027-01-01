@@ -319,9 +319,9 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                             local tPotentialTargets
                             local iValidTargets = 0
                             local tValidTargets = {}
-                            local iTMLRange = (oLauncher[M28UnitInfo.refiManualRange] or iTMLMissileRange)
-                            local iTMLAOE = math.max(oLauncher[M28UnitInfo.refiIndirectAOE] or 0, 2)
-                            local iPotentialInRangeDistance = iTMLRange + iTMLAOE + 4 --unlikely to have larger buildings than this
+                            local iTMLRange = oLauncher[M28UnitInfo.refiManualRange] or iMaxRange or iTMLMissileRange
+                            local iTMLAOE = oLauncher[M28UnitInfo.refiIndirectAOE] or iAOE or 0
+                            local iPotentialInRangeDistance = iTMLRange + iTMLAOE
                             local tNearbyEnemyTMD
                             if bDebugMessages == true then LOG(sFunctionRef..': Will consider enemy ACU in TML targets in FAF/steam, M28Utilities.bFAFActive='..tostring(M28Utilities.bFAFActive)..'; Is table of enemy ACUs empty='..tostring(M28Utilities.IsTableEmpty(M28Team.tTeamData[iTeam][M28Team.reftEnemyACUs]))) end
                             local tACUsInRange = {}
@@ -330,36 +330,30 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                 for iACU, oACU in M28Team.tTeamData[iTeam][M28Team.reftEnemyACUs] do
                                     if NemesisIntel.Visible(aiBrain,oACU) and ((oACU[refiTMLShotsFired] or 0) <= 2 or ((oACU[refiTMLShotsHit] or 0) > 0 and oACU[refiTMLShotsHit] / oACU[refiTMLShotsFired] >= 0.33))  then
                                         iCurDist = M28Utilities.GetDistanceBetweenPositions(oACU:GetPosition(), oLauncher:GetPosition())
-                                        if iCurDist <= iTMLRange then
+                                        if iCurDist >= iMinRange and iCurDist <= iTMLRange then
                                             --Track ACU positions
                                             ForkThread(MonitorUnitRecentPositions, oACU)
                                             --Is enemy ACU stationery?
-                                            if oACU[M28UnitInfo.reftRecentUnitPositions][2] then
+                                            local recent = oACU[M28UnitInfo.reftRecentUnitPositions]
+                                            local known = oACU[M28UnitInfo.reftLastKnownPositionByTeam]
+                                            if recent and recent[2] and known and known[iTeam] then
                                                 --Is ACU stationery, and hasnt moved from when we last had intel of their position?
                                                 if bDebugMessages == true then LOG(sFunctionRef..': Considering oACU owned by brain ='..oACU:GetAIBrain().Nickname..'; Dist to recent position2='..M28Utilities.GetDistanceBetweenPositions(oACU[M28UnitInfo.reftRecentUnitPositions][2], oACU:GetPosition())..'; Unit state='..M28UnitInfo.GetUnitState(oACU)..'; Dist to last known position='..M28Utilities.GetDistanceBetweenPositions(oACU:GetPosition(), oACU[M28UnitInfo.reftLastKnownPositionByTeam][iTeam])..'; iCurDist='..iCurDist..'; Shots fired='..(oACU[refiTMLShotsFired] or 0)..'; refiTMLShotsHit='..(oACU[refiTMLShotsHit] or 0)..'; Dist to position 4='..M28Utilities.GetDistanceBetweenPositions((oACU[M28UnitInfo.reftRecentUnitPositions][4] or {0,0,0}), oACU:GetPosition())) end
-                                                if oACU:GetHealth() <= 18000 and (not(oACU.MyShield and oACU.MyShield.GetHealth) or oACU.MyShield:GetHealth() <= 3000) and M28Utilities.GetDistanceBetweenPositions(oACU[M28UnitInfo.reftRecentUnitPositions][2], oACU:GetPosition()) <= 0.1 and not(oACU:IsUnitState('Moving')) and M28Utilities.GetDistanceBetweenPositions(oACU:GetPosition(), oACU[M28UnitInfo.reftLastKnownPositionByTeam][iTeam]) <= 2 then
+                                                if oACU:GetHealth() <= 18000 and (not(oACU.MyShield and oACU.MyShield.GetHealth) or oACU.MyShield:GetHealth() <= 3000) and M28Utilities.GetDistanceBetweenPositions(recent[2], oACU:GetPosition()) <= 0.1
+                                                    and not oACU:IsUnitState('Moving') and M28Utilities.GetDistanceBetweenPositions(oACU:GetPosition(), known[iTeam]) <= 2 then
                                                     --Check ACU doesnt have very high health or shield
                                                     if iCurDist <= 150 then iSecondsToWaitIfNoTarget = 1 elseif iCurDist <= 180 then iSecondsToWaitIfNoTarget = 2 else iSecondsToWaitIfNoTarget = 3 end
-                                                    if iCurDist <= 60 or (oACU[refiTMLShotsFired] or 0) == 0 or (oACU[M28UnitInfo.reftRecentUnitPositions][4] and M28Utilities.GetDistanceBetweenPositions(oACU[M28UnitInfo.reftRecentUnitPositions][4], oACU:GetPosition()) <= 0.1) then
-                                                        --Is there TMD protecting the ACU from us?
-                                                        local tACULZData, tACULZTeamData = M28Map.GetLandOrWaterZoneData(oACU:GetPosition(), false, iTeam)
-                                                        if bDebugMessages == true then LOG(sFunctionRef..': Is table of TMD in ACU LZ empty='..tostring(M28Utilities.IsTableEmpty(tACULZTeamData[M28Map.subreftoEnemyTMD]))..'; ACU y position='..oACU:GetPosition()[2]..'; iMapWaterHeight='..M28Map.iMapWaterHeight) end
-                                                        if M28Utilities.IsTableEmpty(tACULZTeamData[M28Map.subreftoEnemyTMD]) and not(M28Map.IsUnderwater({oACU:GetPosition()[1], oACU:GetPosition()[2] + (oACU:GetBlueprint().SizeY or 0) + iAOE - 0.5, oACU:GetPosition()[3]}, false)) then
-
-                                                            local tNearbyTMD = NemesisKnownInterceptors(aiBrain, oACU:GetPosition(), iTMLMissileRange + 30)
-                                                            local bProtectedByTMD = false
-                                                            if M28Utilities.IsTableEmpty(tNearbyTMD) == false then
-                                                                for iTMD, oTMD in tNearbyTMD do
-                                                                    if IsTMDProtectingUnitFromTML(oTMD, oACU, oLauncher) then
-                                                                        bProtectedByTMD = true
-                                                                        break
-                                                                    end
-                                                                end
-                                                            end
-                                                            if bDebugMessages == true then LOG(sFunctionRef..': Is table of nearby TMD empty='..tostring(M28Utilities.IsTableEmpty(tACULZTeamData[M28Map.subreftoEnemyTMD]))..'; bProtectedByTMD='..tostring(bProtectedByTMD)) end
-                                                            if not(bProtectedByTMD) then
-                                                                table.insert(tACUsInRange, oACU)
-                                                            end
+                                                    if iCurDist <= 60 or (oACU[refiTMLShotsFired] or 0) == 0 or (recent[4] and M28Utilities.GetDistanceBetweenPositions(recent[4], oACU:GetPosition()) <= 0.1) then
+                                                        -- Keep remembered defenses conservative under fog. Visible
+                                                        -- defenses are tested against the actual flight path below.
+                                                        local _, zone = M28Map.GetLandOrWaterZoneData(oACU:GetPosition(), false, iTeam)
+                                                        local uncertain = false
+                                                        for _, defense in (zone and zone[M28Map.subreftoEnemyTMD] or {}) do
+                                                            if not NemesisIntel.Visible(aiBrain,defense) then uncertain = true break end
+                                                        end
+                                                        local pos = oACU:GetPosition()
+                                                        if not uncertain and not M28Map.IsUnderwater({pos[1], pos[2] + (oACU:GetBlueprint().SizeY or 0) + iAOE - 0.5, pos[3]}, false) then
+                                                            table.insert(tACUsInRange, oACU)
                                                         end
                                                     end
                                                 end
@@ -390,11 +384,9 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                             --Can we hit this unit factoring in AOE?
                                             iCurDist = M28Utilities.GetDistanceBetweenPositions(tPotentialTargets[iCurEntry]:GetPosition(), tStartPos)
                                             if bDebugMessages == true then LOG(sFunctionRef..': Considering entry '..iCurEntry..'; Unit='..tPotentialTargets[iCurEntry].UnitId..M28UnitInfo.GetUnitLifetimeCount(tPotentialTargets[iCurEntry])..'; iCurDist='..iCurDist..'; iPotentialInRangeDistance='..iPotentialInRangeDistance..'; iTMLRange='..iTMLRange..'; iTMLAOE='..iTMLAOE..'; refiStrikeDamageAssigned='..(tPotentialTargets[iCurEntry][M28Air.refiStrikeDamageAssigned] or 0)) end
-                                            if iCurDist <= iPotentialInRangeDistance then
-                                                if iCurDist <= iTMLRange or iCurDist <= iTMLRange + math.max(iTMLAOE, 0.5 * math.min(tPotentialTargets[iCurEntry]:GetBlueprint().Physics.SkirtSizeX, tPotentialTargets[iCurEntry]:GetBlueprint().Physics.SkirtSizeZ)) then
-                                                    table.insert(tValidTargets, tPotentialTargets[iCurEntry])
-                                                    iValidTargets = iValidTargets + 1
-                                                end
+                                            if iCurDist >= iMinRange and iCurDist <= iPotentialInRangeDistance then
+                                                table.insert(tValidTargets, tPotentialTargets[iCurEntry])
+                                                iValidTargets = iValidTargets + 1
                                             end
                                         end
                                     end
@@ -411,6 +403,7 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                 iBestTargetValue = 120 --wont consider targets worth less than this
                                 local sLauncherLocationRef = M28Utilities.ConvertLocationToReference(oLauncher:GetPosition())
                                 for iUnit, oUnit in tValidTargets do
+                                    local mobile = EntityCategoryContains(categories.MOBILE, oUnit.UnitId)
                                     iCurTargetValue = 0
                                     if M28Utilities.IsTableEmpty(oUnit[reftoShieldsProvidingCoverage]) == false then
                                         iCurTargetValue = 0
@@ -422,22 +415,24 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                         iCurTargetValue = M28Logic.GetDamageFromBomb(aiBrain, oUnit:GetPosition(), iAOE, iDamage,       nil,                                nil,                true,                           nil,                nil,                            nil,                                        false,              nil,                            true,                               nil,                                nil,                    nil)
                                         if EntityCategoryContains(M28UnitInfo.refCategoryMex + M28UnitInfo.refCategoryPower + M28UnitInfo.refCategorySMD + M28UnitInfo.refCategorySML, oUnit.UnitId) then iCurTargetValue = iCurTargetValue * 1.5 end
                                         --Adjust value if we think the missile will hit a cliff
-                                        if oUnit[tbExpectMissileBlockedByCliff][sLauncherLocationRef] == nil then
-                                            if not(oUnit[tbExpectMissileBlockedByCliff]) then oUnit[tbExpectMissileBlockedByCliff] = {} end
+                                        if not oUnit[tbExpectMissileBlockedByCliff] then oUnit[tbExpectMissileBlockedByCliff] = {} end
+                                        if mobile or oUnit[tbExpectMissileBlockedByCliff][sLauncherLocationRef] == nil then
                                             local tExpectedMissileVertical = M28Utilities.MoveInDirection(oLauncher:GetPosition(), M28Utilities.GetAngleFromAToB(oLauncher:GetPosition(), oUnit:GetPosition()), 31, true)
                                             tExpectedMissileVertical[2] = tExpectedMissileVertical[2] + 60 --Doing testing, it actually only goes up by 50, but I think it travels in an arc from here to the target, as in a test scenario doing at less than +60 meant it thought it would hit a cliff when it didnt
                                             -- {oLauncher:GetPosition()[1], oLauncher:GetPosition()[2] + 65, oLauncher:GetPosition()[3]}
                                             oUnit[tbExpectMissileBlockedByCliff][sLauncherLocationRef] = M28Logic.IsLineBlocked(aiBrain, tExpectedMissileVertical, oUnit:GetPosition(), iAOE, false)
                                         end
                                         if bDebugMessages == true then LOG(sFunctionRef..': Potential TML target '..oUnit.UnitId..M28UnitInfo.GetUnitLifetimeCount(oUnit)..'; iCurTargetValue before adj for blocked='..iCurTargetValue..'; oUnit[tbExpectMissileBlockedByCliff][sLauncherLocationRef]='..tostring(oUnit[tbExpectMissileBlockedByCliff][sLauncherLocationRef])..'; oUnit[refiTMLShotsFired]='..(oUnit[refiTMLShotsFired] or 0)..'; refiTimeOfLastLaunch='..(oUnit[refiTimeOfLastLaunch] or 'nil')..'; oUnit[refbProtectedByTerrain]='..tostring(oUnit[refbProtectedByTerrain] or false)..'; oLauncher[reftTerrainBlockedTargets]='..repru(oLauncher[reftTerrainBlockedTargets] or {'nil'})..'; iDamage='..iDamage..'; iAOE='..iAOE..'; Unit health='..oUnit:GetHealth()..'; Unit position='..repru(oUnit:GetPosition())..'; Is reftoShieldsProvidingCoverage empty='..tostring(M28Utilities.IsTableEmpty(oUnit[reftoShieldsProvidingCoverage]))) end
-                                        if oUnit[tbExpectMissileBlockedByCliff][sLauncherLocationRef] then iCurTargetValue = iCurTargetValue * 0.2 end
+                                        if oUnit[tbExpectMissileBlockedByCliff][sLauncherLocationRef] then
+                                            iCurTargetValue = mobile and 0 or iCurTargetValue * 0.2
+                                        end
                                         --Check against actual terrain blocked blacklist
                                         if oUnit[refbProtectedByTerrain] then
                                             iCurTargetValue = 0
                                         elseif M28Utilities.IsTableEmpty(oLauncher[reftTerrainBlockedTargets]) == false then
                                             for iEntry, tLocation in oLauncher[reftTerrainBlockedTargets] do
                                                 if M28Utilities.GetDistanceBetweenPositions(tLocation, oUnit:GetPosition()) <= 1.5 then
-                                                    oUnit[refbProtectedByTerrain] = true
+                                                    if not mobile then oUnit[refbProtectedByTerrain] = true end
                                                     iCurTargetValue = 0
                                                     break
                                                 end
@@ -490,7 +485,7 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                                         RecordTMLAndTMDForEnemyUnitTargetJustDetected(oUnit, iTeam)
                                                         if oUnit[refbRecheckTMLAndTMDWhenConstructedByTeam][iTeam] then oUnit[refbRecheckTMLAndTMDWhenConstructedByTeam][iTeam] = false end
                                                     else
-                                                        if not(tNearbyEnemyTMD) then tNearbyEnemyTMD = NemesisKnownInterceptors(aiBrain, oLauncher:GetPosition(), iTMLMissileRange + 20) end
+                                                        if not(tNearbyEnemyTMD) then tNearbyEnemyTMD = NemesisKnownInterceptors(aiBrain, tStartPos, iTMLRange + 30) end
                                                         if M28Utilities.IsTableEmpty(tNearbyEnemyTMD) == false then
                                                             RecordIfUnitIsProtectedFromTMLByTMD(oUnit, oLauncher, tNearbyEnemyTMD, false)
                                                         end
@@ -518,10 +513,23 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                             end
                                         end
                                     end
-                                    if iBestTargetValue < iCurTargetValue then
-                                        if EntityCategoryContains(categories.MOBILE, oUnit.UnitId) then iCurTargetValue = math.max(125, iCurTargetValue * 0.2) end
-                                        iBestTargetValue = iCurTargetValue
-                                        oBestTarget = oUnit
+                                    -- Compare adjusted scores in either traversal order. Never
+                                    -- promote a blocked or low-value target past the firing floor.
+                                    if mobile and iCurTargetValue > 120 then
+                                        iCurTargetValue = math.max(125, iCurTargetValue * 0.2)
+                                    end
+                                    if iCurTargetValue > iBestTargetValue then
+                                        -- A new interceptor can come online after the shortlist was built.
+                                        -- Query once per salvo and only test candidates that can win.
+                                        tNearbyEnemyTMD = tNearbyEnemyTMD or NemesisKnownInterceptors(aiBrain, tStartPos, iTMLRange + 30)
+                                        local protected = false
+                                        for _, defense in tNearbyEnemyTMD do
+                                            if IsTMDProtectingUnitFromTML(defense, oUnit, oLauncher) then protected = true break end
+                                        end
+                                        if not protected then
+                                            iBestTargetValue = iCurTargetValue
+                                            oBestTarget = oUnit
+                                        end
                                     end
                                 end
                                 if oBestTarget then
@@ -1097,11 +1105,12 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                 --Adjust target it outside our range but inside our AOE
                                 if EntityCategoryContains(M28UnitInfo.refCategoryStructure, oLauncher.UnitId) then --redundancy to make sure not dealing with mobile unit
                                     local iDistToTarget = M28Utilities.GetDistanceBetweenPositions(tTarget, oLauncher:GetPosition())
-                                    if iDistToTarget > oLauncher[M28UnitInfo.refiManualRange] then
-                                        if iDistToTarget - oLauncher[M28UnitInfo.refiManualRange] > oLauncher[M28UnitInfo.refiIndirectAOE] then
+                                    local range = oLauncher[M28UnitInfo.refiManualRange] or iMaxRange or iTMLMissileRange
+                                    if iDistToTarget > range then
+                                        if iDistToTarget - range > (oLauncher[M28UnitInfo.refiIndirectAOE] or iAOE or 0) then
                                             M28Utilities.ErrorHandler('Have a TML launcher with a target outside its range+manual range')
                                         else
-                                            tTarget = M28Utilities.MoveInDirection(oLauncher:GetPosition(), M28Utilities.GetAngleFromAToB(oLauncher:GetPosition(), tTarget), oLauncher[M28UnitInfo.refiManualRange] - 0.01)
+                                            tTarget = M28Utilities.MoveInDirection(oLauncher:GetPosition(), M28Utilities.GetAngleFromAToB(oLauncher:GetPosition(), tTarget), range - 0.01)
                                             if bDebugMessages == true then LOG(sFunctionRef..': Updating target so we can hit the actual target with our aoe, tTarget='..repru(tTarget)..'; iDistToTarget pre this adjust='..iDistToTarget) end
                                         end
                                     end
