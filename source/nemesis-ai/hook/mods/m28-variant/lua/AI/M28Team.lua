@@ -62,9 +62,10 @@ do
         local enemies = data[subreftoEnemyBrains]
         -- With a third opponent, keep both escorts unless the nearest
         -- enemy also has a long approach. Unknown distances keep the screen.
+        brain.NemesisOutnumbered = not brain.M28Easy and facingTeam(players, enemies)
         local clearance = enemies[3] and 300 or 180
         local room = math.min(width, depth) > 256 and (nearest or 0) >= clearance
-        brain.NemesisExpansionQueue = room and not brain.M28Easy and facingTeam(players, enemies)
+        brain.NemesisExpansionQueue = room and brain.NemesisOutnumbered
         -- Aeon lost outer mex after dropping the second escort on
         -- water-dominated 1v3 fronts. Preserve the existing queue there.
         if brain.NemesisExpansionQueue and enemies[3] and brain:GetFactionIndex() == M28UnitInfo.refFactionAeon

@@ -1003,6 +1003,7 @@ local function classify(n,span,depth,distance)
     roster.M28TeamFriendlyBrains=roster.friends
     roster.M28TeamEnemyBrains=roster.enemies
     brain.NemesisCloseFront,brain.NemesisExpansionQueue,brain.NemesisOpeningEscort=nil,nil,nil
+    brain.NemesisOutnumbered=nil
     brain.M28ODistToNearestEnemyBase=distance
     M28Map.rMapPlayableArea={10,12,span+10,depth+12}
     local before=invocations
@@ -1022,7 +1023,7 @@ for _,n in {3,4} do
     standard('duel')
     for _,rivals in {2,3} do
         classify(rivals,512,512,320)
-        test(brain.NemesisExpansionQueue and waited==1500,'room for expansion')
+        test(brain.NemesisOutnumbered and brain.NemesisExpansionQueue and waited==1500,'room for expansion')
         if rivals==3 and n==3 then
             test(GetBlueprintToBuildForLandFactory(brain,f)=='early bot','one 1v3 escort')
         else
@@ -1052,7 +1053,7 @@ for _,n in {3,4} do
             standard('open front')
         end
         classify(rivals,256,256,210)
-        test(not brain.NemesisExpansionQueue and waited==1500,'tight front')
+        test(brain.NemesisOutnumbered and not brain.NemesisExpansionQueue and waited==1500,'tight front')
         test(GetBlueprintToBuildForLandFactory(brain,f)=='early bot','early screen retained')
     end
     faction,water=2,0.60
@@ -1844,4 +1845,211 @@ cost,close,advance=FirebasePressure(2,12000,9500,11000)
 test(cost==12000 and close==9500 and not advance,'overlapping firebases')
 cost,close,advance=FirebasePressure(1,4100,900,2000)
 test(cost==2100 and close==0 and not advance,'small force never waives retreat')
+""")
+
+for layout in ('lua/AI', 'hook/mods/m28-variant/lua/AI'):
+    ai = root/layout
+    building = (ai/'M28Building.lua').read_text()
+    start = building.index('    local lost = OnMexDeath')
+    event = building[start:building.index('\nend\n', start)]
+    land = (ai/'M28Land.lua').read_text()
+    start = land.index('    -- Recover recently lost extractors')
+    review = land[start:land.index('    local manageFront=', start)]
+    check(layout+' guarded extractor recovery', """
+local ArmyBrains, __blueprints = {brain,enemy}, {worker={}}
+local function GetTerrainHeight() return 1 end
+local function GetSurfaceHeight() return 1 end
+local calls,commands,tracked=0,0,0
+local function OnMexDeath(...) calls=calls+1 return 'native' end
+local p={10,1,10}
+local screen=9
+local function visibleMex(b,u)return b.identified end
+local tank,builder={},{}
+local M28Utilities={
+    IsTableEmpty=function(t)return not t or not next(t)end,
+    GetDistanceBetweenPositions=function(a,b)return math.abs(a[1]-b[1])end}
+local M28Engineer={refActionBuildMex=5,refbPrimaryBuilder='busy',reftQueuedBuildings='queue',
+    refiAssignedAction='job',NemesisBuilderExposed=function(b,pos)return pos[1]==b.danger end,
+    NemesisMexUnsafe=function() return false end, CanBuildAtLocation=function()return not brain.reserved end,
+    GetLocationToMoveForConstruction=function()return p end,
+    TrackEngineerAction=function(u,action)assert(u==builder and action==5)tracked=tracked+1 end}
+-- The standalone build inlines the order keys.
+local M28Orders={bDontConsiderCombinedArmy=true,reftiLastOrders='M28OrdersLastOrders',refiOrderCount='M28OrdersCount',
+    subreftOrderPosition=2,subrefsOrderBlueprint=4}
+function M28Orders.IssueTrackedMoveAndBuild(u,site,id)
+    commands=commands+1
+    if not brain.reject then
+        u.M28OrdersLastOrders={{[4]=id,[2]=site}}
+        u.M28OrdersCount=1
+    end
+end
+M28Conditions.IsTargetNearActiveNukeTarget=function()return false end
+M28Map.GetPlateauAndLandZoneReferenceFromPosition=function()return 1,1 end
+M28Map.GetLandOrWaterZoneData=function()return {},{} end
+M28UnitInfo.refCategoryMex=7
+M28UnitInfo.IsUnitValid=function(u)return u and not u.Dead end
+M28UnitInfo.IsUnitRestricted=function()return false end
+function brain:GetArmyIndex()return 1 end
+function brain:GetUnitsAroundPoint(cat,p,r,side)
+    if side=='Enemy' then return {enemy} end
+    if cat==screen then return {tank} end
+    if cat==7 then return self.rebuilt and {{}} or {} end
+    return {builder}
+end
+function brain:CanBuildStructureAt()return not self.occupied end
+for _,unit in {tank,builder} do
+    function unit:GetAIBrain()return brain end
+    function unit:GetFractionComplete()return 1 end
+    function unit:GetPosition()return {self.x or 10,1,10} end
+    function unit:IsUnitState(s)return s==self.state end
+    function unit:GetHealth()return 100 end
+    function unit:GetMaxHealth()return 100 end
+end
+function tank:GetBlueprint()return {Intel={VisionRadius=16}}end
+function builder:IsPaused()return false end
+function builder:IsIdleState()return true end
+function builder:CanBuild()return true end
+function builder:CanPathTo()return not self.blocked end
+""" + event + review + """
+tick=300
+local function lostAt(army,complete,duplicate)
+    assert(OnMexDeath(p,'worker',1,army,complete,duplicate)=='native')
+end
+lostAt(1,true) -- duel
+brain.NemesisOutnumbered=true
+lostAt(2,true) lostAt(1,false) lostAt(1,true,true)
+test(calls==4 and not brain.NemesisLostMex,'native callback always runs, irrelevant events ignored')
+lostAt(1,true)
+brain.NemesisSiteCheck=500
+local function run(t)tick=t reviewLostMex(brain,1,t)end
+run(302)
+test(commands==0,'do not rush the death location')
+run(304)
+test(commands==0,'unseen takeover leaves normal construction alone')
+brain.identified=true run(306) brain.identified=false
+test(commands==0,'visible enemy blocks dispatch')
+tank.x=29 run(308) tank.x=14
+test(commands==0,'outside tank vision')
+brain.occupied=true run(310) brain.occupied=false
+test(commands==0,'enemy still occupies marker')
+builder.x=30 brain.danger=20 run(312) brain.danger=nil
+builder.blocked=true run(314) builder.blocked=false
+brain.reserved=true run(316) brain.reserved=false
+builder.busy=true run(318) builder.busy=false
+builder.state='Reclaiming' run(320) builder.state=nil
+test(commands==0,'dangerous routes, reservations and active builders protected')
+brain.reject=true run(322) brain.reject=false
+test(commands==1 and tracked==0,'refused order claims no job')
+run(324) run(334)
+test(commands==2 and tracked==1 and brain.NemesisSiteCheck==500,'accepted job debounced independently')
+brain.rebuilt=true run(336)
+test(not brain.NemesisLostMex,'allied foundation releases site')
+lostAt(1,true) brain.rebuilt=false run(490)
+test(not brain.NemesisLostMex and commands==2,'expired site forgotten')
+""")
+    engineer = (ai/'M28Engineer.lua').read_text()
+    start = engineer.index('    local unfinishedMex=GetPartCompleteBuildingInZone')
+    retry = engineer[start:engineer.index('    -- Shoreline engineers', start)]
+    check(layout+' unfinished extractor priority', """
+local points={{bad=true},{bad=true},{}}
+for _,u in points do
+    u.UnitId='worker'
+    function u:GetPosition()return self end
+end
+M28UnitInfo.refCategoryMex=1
+function M28UnitInfo.IsUnitValid(u)return u~=nil end
+local function NemesisMexUnsafe(owner,p)return owner and p.bad end
+local function GetPartCompleteBuildingInZone(t,p,z,cat,water,skip)return points[(skip or 0)+1]end
+""" + retry + """
+local function get(water,n)return GetPartCompleteBuildingInZone(1,2,3,1,water,n)end
+test(get(false)==points[3],'skip consecutive unsafe foundations')
+test(get(true)==points[1],'preserve water behavior')
+points[1].bad=false
+test(get(false,1)==points[3],'respect existing caller offset')
+points[3].bad=true
+test(not get(false,1),'reject when no safe foundation remains')
+""")
+
+    orders = (ai/'M28Orders.lua').read_text()
+    start = orders.index('    local capture = IssueTrackedCapture', orders.index('-- Starting a mex capture'))
+    intercept = orders[start:orders.index('\nend\n', start)]
+    check(layout+' contested mex capture', """
+categories.MOBILE, categories.ENGINEER, categories.COMMAND, categories.SUBCOMMANDER = 1,1,0,0
+M28UnitInfo.refCategoryReclaimable = 1
+M28UnitInfo.IsUnitValid = function(u) return u and not u.Dead end
+local bDontConsiderCombinedArmy = true
+local function import(path) return {Visible=function(b,u) return b==brain and not u.hidden end} end
+local M28Utilities={GetDistanceBetweenPositions=function(p,q)return math.abs(p[1]-q[1])end}
+local worker={UnitId='worker', x=0}
+function worker:GetPosition()return {self.x,0,0}end
+function worker:GetAIBrain()return brain end
+function worker:IsUnitState(name)return self[name]end
+function worker:GetBlueprint()return {Economy={MaxBuildDistance=5}}end
+local function rival(x)
+    return {UnitId='worker',x=x,GetPosition=worker.GetPosition,IsUnitState=worker.IsUnitState}
+end
+local close,far=rival(5),rival(8)
+function brain:GetUnitsAroundPoint(cat,p,r,side)
+    assert(cat==1 and r==8 and side=='Enemy')
+    return {far,close}
+end
+local function IssueTrackedCapture(u,mex,q,reason,override)return 'capture' end
+local reftiLastOrders,subrefiOrderType,subrefoOrderUnitTarget,refiOrderIssueReclaim = 'M28OrdersLastOrders',1,3,6
+local forced,watch,onTick,attempts=nil,nil,nil,0
+local function IssueTrackedReclaim(u,target,q,reason,override,force)
+    assert(u==worker and not q and not override)
+    forced=force
+    u[reftiLastOrders]={{refiOrderIssueReclaim, nil, target}}
+    attempts=attempts+1
+    return target
+end
+local function WaitTicks(n)assert(n==1)onTick()end
+local function ForkThread(fn,u,target,d,order)
+    assert(u==worker and target==far and d==5.5)
+    watch=function()fn(u,target,d,order)end
+end
+""" + intercept + """
+local function decide(queued,reason,override)
+    return IssueTrackedCapture(worker,{},queued,reason or 'CapT1Mx',override)
+end
+test(decide()=='capture','ordinary opening unchanged')
+brain.NemesisOutnumbered=true
+test(decide(true)=='capture' and decide(false,'CapE')=='capture' and decide(false,nil,true)=='capture','leave other orders alone')
+test(decide()==close and forced and not watch,'prefer closest in-range engineer')
+worker.Reclaiming=true
+test(decide()==close and not forced,'avoid restarting an active reclaim')
+worker.Reclaiming=false close.hidden=true
+test(decide()==far and watch and not forced,'monitor a short approach')
+local function finish(step,expected,description)
+    local old=attempts
+    onTick=step
+    watch()
+    test(attempts-old==expected,description)
+end
+finish(function()far.x=5 end,1,'retry once at beam range')
+far.x=8
+decide()
+finish(function()worker.M28OrdersLastOrders={{6,nil,far}} far.x=5 end,0,'replacement order wins')
+far.x=8
+decide()
+finish(function()far.hidden=true far.x=5 end,0,'abort on lost sight')
+far.x=8 far.hidden=false
+decide()
+finish(function()worker.Reclaiming=true far.x=5 end,0,'leave an active beam alone')
+worker.Reclaiming=false far.x=8
+decide()
+local ticks=0
+finish(function()ticks=ticks+1 end,0,'no late retry')
+test(ticks==9,'bound the watch')
+far.Attached=true
+test(decide()=='capture','no hidden or transported targets')
+far.Attached=false
+far.x=9
+test(decide()=='capture','no distant pursuit')
+close.hidden=false
+worker.M28UnitSpecialMicroActive=true
+test(decide()=='capture','respect active micro')
+worker.M28UnitSpecialMicroActive=false
+tick=721
+test(decide()=='capture','opening deadline')
 """)

@@ -1131,8 +1131,106 @@ do
         if units[1] then return retreat(data,state,team,plateau,zone,units) end
     end
 
+    local visibleMex = import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua').Visible
+
+    -- Recover recently lost extractors behind the existing front. Losing a
+    -- site never orders a tank to leave its assigned group.
+    local function exposed(brain, p)
+        return M28Engineer.NemesisBuilderExposed(brain, p, 60, 28, 7)
+            or M28Conditions.IsTargetNearActiveNukeTarget(p, brain.M28Team, 65)
+    end
+
+    local function freeBuilder(u, brain, now)
+        local E = M28Engineer
+        if not M28UnitInfo.IsUnitValid(u) or u:GetAIBrain() ~= brain or u:GetFractionComplete() < 1
+            or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+            or u[E.refbPrimaryBuilder] or u[M28UnitInfo.refbSpecialMicroActive]
+            or now - (u[M28UnitInfo.refiTimeLastTriedRetreating] or -100) < 10
+            or u:GetHealth() < u:GetMaxHealth() * 0.8 or not M28Utilities.IsTableEmpty(u[E.reftQueuedBuildings])
+            or u:IsPaused() or u:IsUnitState('Attached') or u:IsUnitState('Building')
+            or u:IsUnitState('Reclaiming') or u:IsUnitState('Capturing') or u:IsUnitState('Repairing') then return false end
+        local job = u[E.refiAssignedAction]
+        return u:IsIdleState() or not job or job == E.refActionSpare or job == E.refActionMoveToLandZone
+            or job == E.refActionReclaimArea or job == E.refActionAssistLandFactory
+    end
+
+    local function rebuild(brain, site, now)
+        local E, p, id = M28Engineer, site.p, site.id
+        local pl, zone = M28Map.GetPlateauAndLandZoneReferenceFromPosition(p)
+        if not pl or pl <= 0 or not zone or zone <= 0 then return end
+        local area, state = M28Map.GetLandOrWaterZoneData(p, true, brain.M28Team)
+        if not area or not state or area[M28Map.subrefbPacifistArea] or state[M28Map.subrefLZbSharedHumanBase]
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ] or (state[M28Map.refiEnemyAirToGroundThreat] or 0) > 0
+            or E.NemesisMexUnsafe(brain, p) or M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex())
+            or not brain:CanBuildStructureAt(id, p) then return end
+        local distance = M28Utilities.GetDistanceBetweenPositions
+        local worker, best = nil, 46
+        for _, u in brain:GetUnitsAroundPoint(categories.TECH1 * M28UnitInfo.refCategoryEngineer, p, best, 'Ally') do
+            if freeBuilder(u, brain, now) and u:CanBuild(id) then
+                local start = u:GetPosition()
+                local d = distance(p, start)
+                if d < best and not exposed(brain, start) and u:CanPathTo(p) then
+                    local mid = {(start[1]+p[1])*0.5, (start[2]+p[2])*0.5, (start[3]+p[3])*0.5}
+                    if not exposed(brain, mid) then worker, best = u, d end
+                end
+            end
+        end
+        if not worker or not E.CanBuildAtLocation(brain, id, p, pl, zone, nil, false, true, false, false, true) then return end
+        local move = E.GetLocationToMoveForConstruction(worker, p, id, 0, true)
+        if not move then return end
+        if worker[E.refiAssignedAction] then E.ClearEngineerTracking(worker) end
+        M28Orders.IssueTrackedMoveAndBuild(worker, p, id, move, 1, false, 'NemesisRestoreMex', false)
+        local orders = worker[M28Orders.reftiLastOrders]
+        local order = orders and orders[worker[M28Orders.refiOrderCount]]
+        local dest = order and order[M28Orders.subreftOrderPosition]
+        if dest and order[M28Orders.subrefsOrderBlueprint] == id and distance(dest, p) < 1 then
+            E.TrackEngineerAction(worker, E.refActionBuildMex, true, 1)
+            site.retry = now + 25
+        end
+    end
+
+    local function reviewLostMex(brain, team, now)
+        local sites = brain and brain.NemesisLostMex
+        if not sites or now < (brain.NemesisLostMexCheck or 0) then return end
+        if now > 720 then brain.NemesisLostMex = nil return end
+        if not brain.NemesisOutnumbered or brain.NemesisFallback or brain.NemesisSeaUntil
+            or LandOwner(team, M28Team, M28Map, M28Overseer) ~= brain then return end
+        brain.NemesisLostMexCheck = now + 2
+        for key, site in sites do
+            local p = site.p
+            if now >= site.expires or brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex, p, 1, 'Ally')[1] then
+                sites[key] = nil
+            elseif now >= site.retry then
+                -- Ordinary construction handles empty losses. A witnessed
+                -- takeover gets a local worker only after the site is clear.
+                local occupied = false
+                for _, enemy in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex, p, 1, 'Enemy') do
+                    if visibleMex(brain, enemy) then
+                        site.contested, occupied = true, true
+                        break
+                    end
+                end
+                if occupied or not site.contested then continue end
+                for _, u in brain:GetUnitsAroundPoint(screen, p, 26, 'Ally') do
+                    if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain and u:GetFractionComplete() == 1
+                        and not u.NemesisRecovery and not u:IsUnitState('Attached') and u:GetHealth() >= u:GetMaxHealth() * 0.6
+                        and M28Utilities.GetDistanceBetweenPositions(u:GetPosition(), p) <= ((u:GetBlueprint().Intel or {}).VisionRadius or 0) then
+                        if exposed(brain, p) then
+                            site.retry = now + 4
+                        else
+                            rebuild(brain, site, now)
+                        end
+                        break
+                    end
+                end
+            end
+        end
+        if M28Utilities.IsTableEmpty(sites) then brain.NemesisLostMex = nil end
+    end
+
     local manageFront=ManageAllLandZones
     ManageAllLandZones=function(brain,team,minor,cycle)
+        if brain and brain.NemesisLostMex then reviewLostMex(brain,team,GetGameTimeSeconds()) end
         if brain and brain.NemesisPass and brain.NemesisAI then brain.NemesisPass.tankRally=tankRally end
         if brain and brain.NemesisPass then counterBattery(brain,team,GetGameTimeSeconds()) end
         if brain and brain.NemesisPass then siegePass(brain,team,GetGameTimeSeconds()) end

@@ -368,3 +368,74 @@ do
         return moveBuild(unit,site,id,move,distance,queue,desc,override)
     end
 end
+
+-- Starting a mex capture makes the engineer unavailable to nearby-enemy
+-- checks until the capture ends. Give an immediate reclaim duel priority.
+do
+    local capture = IssueTrackedCapture
+    local visible = import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua').Visible
+    local workers = categories.MOBILE * categories.LAND * categories.TECH1 * categories.ENGINEER
+        - categories.COMMAND - categories.SUBCOMMANDER
+    local function competingWorker(u)
+        local brain = u:GetAIBrain()
+        if not brain or not brain.NemesisOutnumbered or brain.NemesisFallback or brain.NemesisSeaUntil
+            or GetGameTimeSeconds() > 720 or not (bDontConsiderCombinedArmy or u.M28Active)
+            or u[M28UnitInfo.refbSpecialMicroActive] or u:IsUnitState('Attached')
+            or not EntityCategoryContains(workers, u.UnitId) then return end
+
+        -- Allow a short approach. Check beam timing only
+        -- when the competing builder is outside immediate beam range.
+        local p = u:GetPosition()
+        local range = u:GetBlueprint().Economy.MaxBuildDistance
+        if not range or range <= 0 then return end
+        local best, chosen = range + 3
+        for _, enemy in brain:GetUnitsAroundPoint(workers, p, best, 'Enemy') do
+            if visible(brain, enemy) and not enemy:IsUnitState('Attached')
+                and EntityCategoryContains(M28UnitInfo.refCategoryReclaimable, enemy.UnitId) then
+                local d = M28Utilities.GetDistanceBetweenPositions(p, enemy:GetPosition())
+                if d <= best then chosen, best = enemy, d end
+            end
+        end
+        return chosen, best, range + 0.5
+    end
+
+    -- One short retry while closing. Keep the exact order identity so a
+    -- new assignment, lost contact or active beam ends this job immediately.
+    local function timeBeam(u, enemy, reach, order)
+        local brain = u:GetAIBrain()
+        for i = 1, 9 do
+            WaitTicks(1)
+            if not M28UnitInfo.IsUnitValid(u) or u:GetAIBrain() ~= brain or u[M28UnitInfo.refbSpecialMicroActive]
+                or not (bDontConsiderCombinedArmy or u.M28Active) or u:IsUnitState('Reclaiming')
+                or u:IsUnitState('Attached') or not visible(brain, enemy) or enemy:IsUnitState('Attached') then return end
+            local orders = u[reftiLastOrders]
+            if not orders or orders[1] ~= order or orders[2] or order[subrefiOrderType] ~= refiOrderIssueReclaim
+                or order[subrefoOrderUnitTarget] ~= enemy then return end
+            local p, q = u:GetPosition(), enemy:GetPosition()
+            local d = M28Utilities.GetDistanceBetweenPositions(p, q)
+            if d <= reach or (d <= reach + 0.5 and u:IsUnitState('Moving') and enemy:IsUnitState('Moving')
+                and M28Utilities.GetAngleDifference(M28Utilities.GetAngleFromAToB(q, p), M28UnitInfo.GetUnitFacingAngle(enemy)) <= 35) then
+                IssueTrackedReclaim(u, enemy, false, 'NemMexBeam', false, true)
+                return
+            end
+        end
+    end
+
+    IssueTrackedCapture = function(u, target, queued, reason, override)
+        if reason == 'CapT1Mx' and not queued and not override and M28UnitInfo.IsUnitValid(u) then
+            local enemy, distance, reach = competingWorker(u)
+            if enemy then
+                local force = distance <= reach and not u:IsUnitState('Reclaiming')
+                local result = IssueTrackedReclaim(u, enemy, false, 'NemMexRival', false, force)
+                local orders = u[reftiLastOrders]
+                local order = orders and orders[1]
+                if distance > reach and order and not orders[2] and order[subrefiOrderType] == refiOrderIssueReclaim
+                    and order[subrefoOrderUnitTarget] == enemy then
+                    ForkThread(timeBeam, u, enemy, reach, order)
+                end
+                return result
+            end
+        end
+        return capture(u, target, queued, reason, override)
+    end
+end

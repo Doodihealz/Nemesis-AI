@@ -288,3 +288,22 @@ do
         return NemesisIntel.Blocking(brain,target,origin,delay,adjust,units)
     end
 end
+
+-- A completed friendly extractor is evidence that this exact marker
+-- worked. Never treat an enemy death, failed foundation or upgrade as one.
+do
+    local lost = OnMexDeath
+    OnMexDeath = function(p, id, serial, army, complete, duplicate)
+        local brain = ArmyBrains[army]
+        if brain and brain.NemesisOutnumbered and complete and not duplicate and p and __blueprints[id]
+            and EntityCategoryContains(categories.TECH1, id) and GetGameTimeSeconds() < 720
+            and GetTerrainHeight(p[1],p[3]) >= GetSurfaceHeight(p[1],p[3]) then
+            local sites = brain.NemesisLostMex or {}
+            brain.NemesisLostMex = sites
+            local key = math.floor(p[1] * 2 + 0.5) * 32768 + math.floor(p[3] * 2 + 0.5)
+            local now = GetGameTimeSeconds()
+            sites[key] = {p = p, id = id, expires = now + 150, retry = now + 4}
+        end
+        return lost(p, id, serial, army, complete, duplicate)
+    end
+end

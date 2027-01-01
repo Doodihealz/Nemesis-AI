@@ -1466,13 +1466,14 @@ do
         return false
     end
 
-    -- Shoreline engineers can be between navigation cells. Only for a
-    -- missing cell, search from a resource in the task's assigned zone.
-    -- Stock placement still checks legality, reservations and pathing.
     -- Remember observed fire around each mass point across assignments.
     -- A second builder must not immediately inherit the first one's risk.
+    local function checkMexRisk(brain)
+        return brain and brain.NemesisAI and not brain.Human and brain.NemesisCloseFront and brain.NemesisPass
+    end
+
     function NemesisMexUnsafe(brain,p)
-        if not brain or not brain.NemesisAI or brain.Human or not brain.NemesisCloseFront or not brain.NemesisPass
+        if not checkMexRisk(brain)
             or not p or brain.NemesisFallback or brain.NemesisSeaUntil
             or LandOwner(brain.M28Team,M28Team,M28Map,M28Overseer)~=brain then return false end
         local now=GetGameTimeSeconds()
@@ -1501,7 +1502,7 @@ do
     local chooseSite=GetBestBuildLocationForTarget
     GetBestBuildLocationForTarget=function(u,id,origin,spots,radius,tried,direct,overlap,away)
         if spots and spots[1] and u and u.GetAIBrain and id and EntityCategoryContains(M28UnitInfo.refCategoryMex,id)
-            and u:GetAIBrain().NemesisAI and u:GetAIBrain().NemesisPass then
+            and checkMexRisk(u:GetAIBrain()) then
             local safe={}
             for _,p in spots do
                 if not NemesisMexUnsafe(u:GetAIBrain(),p) then table.insert(safe,p) end
@@ -1515,12 +1516,22 @@ do
     local unfinishedMex=GetPartCompleteBuildingInZone
     GetPartCompleteBuildingInZone=function(team,plateau,zone,category,water,ignore)
         local u=unfinishedMex(team,plateau,zone,category,water,ignore)
-        if not water and M28UnitInfo.IsUnitValid(u) and EntityCategoryContains(M28UnitInfo.refCategoryMex,u.UnitId) then
-            local owner=LandOwner(team,M28Team,M28Map,M28Overseer)
-            if owner and NemesisMexUnsafe(owner,u:GetPosition()) then return end
+        -- Keep searching after a dangerous foundation. The caller's
+        -- offset already excludes earlier jobs in the same zone.
+        local skipped = ignore or 0
+        while not water and M28UnitInfo.IsUnitValid(u) and EntityCategoryContains(M28UnitInfo.refCategoryMex,u.UnitId) do
+            local owner = LandOwner(team,M28Team,M28Map,M28Overseer)
+            if not NemesisMexUnsafe(owner,u:GetPosition()) then break end
+            skipped = skipped + 1
+            local candidate = unfinishedMex(team,plateau,zone,category,water,skipped)
+            if candidate == u then return end
+            u = candidate
         end
         return u
     end
+    -- Shoreline engineers can be between navigation cells. Only for a
+    -- missing cell, search from a resource in the task's assigned zone.
+    -- Stock placement still checks legality, reservations and pathing.
     local locate = GetBlueprintAndLocationToBuild
     GetBlueprintAndLocationToBuild = function(brain, unit, action, category, radius, adjacency,
             origin, queued, neighbour, buildable, cheapest, zone, state, nested, blueprint)
