@@ -205,3 +205,57 @@ do
         return M28UnitInfo.GetMissileCount(u)+(built and 1 or 0) >= limit
     end
 end
+
+-- The inherited planner discards both zone lookups when checking for
+-- Ravagers. Restore the missing low-mass artillery request for Nemesis.
+do
+    local owner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+    local reserve = SaveMassForMMLOrMobileT3ArtiForFirebase
+    local function longRangePD(state)
+        if state and (state[M28Map.subrefiNearbyEnemyLongRangeDFThreat] or 0) > 0 then
+            for _,u in state[M28Map.subrefoNearbyEnemyLongRangeDFThreats] or {} do
+                if not u.Dead and (u[M28UnitInfo.refiDFRange] or 0) >= 60
+                    and EntityCategoryContains(M28UnitInfo.refCategoryPD,u.UnitId) then return true end
+            end
+        end
+        return false
+    end
+
+    local function exposed(data,state,plateau,team)
+        if longRangePD(state) then return true end
+        local area = M28Map.tAllPlateaus[plateau]
+        local zones = area and area[M28Map.subrefPlateauLandZones]
+        if not zones then return false end
+        for _,id in data[M28Map.subrefLZAdjacentLandZones] or {} do
+            local teams = zones[id] and zones[id][M28Map.subrefLZTeamData]
+            if teams and longRangePD(teams[team]) then return true end
+        end
+        return false
+    end
+
+    SaveMassForMMLOrMobileT3ArtiForFirebase = function(data,state,plateau,team,low)
+        local save,t3 = reserve(data,state,plateau,team,low)
+        if save or t3 or not low then return save,t3 end
+        local shared = M28Team.tTeamData[team]
+        local threats = shared[M28Team.reftoLongRangeEnemyDFUnits]
+        if (shared[M28Team.refiConstructedExperimentalCount] or 0)>1
+            or M28Utilities.IsTableEmpty(threats) or not owner(team,M28Team,M28Map,M28Overseer)
+            or not exposed(data,state,plateau,team) then return save,t3 end
+
+        -- Preserve the original exceptions for mobile counters, protected
+        -- air slots, restricted games and sustained artillery losses.
+        for _,u in threats do
+            if not u.Dead and (u[M28UnitInfo.refiDFRange] or 0)>=80
+                and EntityCategoryContains(M28UnitInfo.refCategoryLandExperimental,u.UnitId)
+                and u:GetFractionComplete()==1 then return save,t3 end
+        end
+        local count = shared[M28Team.subrefiActiveM28BrainCount] or 1
+        if count>=3 and state[M28Map.refbBaseInSafePosition]
+            and not longRangePD(state) then return save,t3 end
+        local built = GetTeamLifetimeBuildCount(team,M28UnitInfo.refCategoryIndirect * categories.TECH3)
+        if built>=math.max(20,10+10*count) or (built==0 and M28Overseer.bUnitRestrictionsArePresent) then
+            return save,t3
+        end
+        return true,true
+    end
+end

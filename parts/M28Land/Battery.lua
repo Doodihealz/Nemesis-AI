@@ -6,6 +6,8 @@ do
     local guns = {url0304=true,uel0304=true,ual0304=true,xsl0304=true,brl0307=true}
     local AA = (categories.STRUCTURE + categories.LAND * categories.MOBILE) * categories.ANTIAIR
         - categories.EXPERIMENTAL - categories.AIR - categories.NAVAL - categories.UNTARGETABLE
+    -- Include emplacements that can stop a push even without a SAM line.
+    local positions = AA + M28UnitInfo.refCategoryPD
     local hazards = (categories.LAND + categories.STRUCTURE + categories.NAVAL) * (categories.DIRECTFIRE
         + categories.INDIRECTFIRE + categories.SHIELD + categories.ANTIAIR + categories.COMMAND)
         - categories.AIR - categories.WALL - categories.UNTARGETABLE
@@ -63,14 +65,17 @@ do
 
     local function scan(brain,origin,now,old)
         local front={brain=brain,origin=origin,untilTime=now+3,targets={},danger={},count=0}
-        local nearest,focus=240
+        local nearest,focus,stronghold=240
         local armor,static=0,0
-        for _,v in brain:GetUnitsAroundPoint(AA,origin,198,'Enemy') do
+        for _,v in brain:GetUnitsAroundPoint(positions,origin,198,'Enemy') do
             if policy.Seen(brain,v) and v:GetFractionComplete()>=0.8 and not v:IsUnitState('Attached') then
-                local p=v:GetPosition()
-                local d=distance(origin,p)
-                if v:GetBlueprint().CategoriesHash.MOBILE then d=d+28 end
-                if d<nearest then nearest,focus=d,p end
+                local aa=EntityCategoryContains(AA,v.UnitId)
+                if aa or groundRange(v)>=48 then
+                    local p=v:GetPosition()
+                    local d=distance(origin,p)
+                    if v:GetBlueprint().CategoriesHash.MOBILE then d=d+28 end
+                    if d<nearest then nearest,focus,stronghold=d,p,not aa end
+                end
             end
         end
         if not focus then return front end
@@ -106,6 +111,7 @@ do
                         if c.STRUCTURE then static=static+1 end
                     end
                     local score=distance(origin,p)-(aa and 9 or 0)-(c.SHIELD and 12 or 0)
+                    if c.STRUCTURE and c.DIRECTFIRE then score=score-30 end
                     table.insert(front.targets,{u=v,blip=v:GetBlip(brain:GetArmyIndex()),p=p,score=score,
                         aa=aa,mobile=c.MOBILE,id=v:GetEntityId()})
                 end
@@ -113,7 +119,7 @@ do
         end
         -- T3 armor running at the battery is a land battle first.
         -- Let the existing retreat/kite controller keep the column together.
-        if static==0 and stationary<3 then return front end
+        if not stronghold and static==0 and stationary<3 then return front end
         front.hold=armor>=3
         -- Favor the exposed face of a tight formation. A shell aimed just
         -- inside the edge can hit multiple launchers at once.
@@ -137,7 +143,11 @@ do
             if a.score~=b.score then return a.score<b.score end
             return a.id<b.id
         end)
-        if front.count>=3 then
+        -- Point defenses warrant a direct shot without marking the sector
+        -- as an anti-air line for other units.
+        if stronghold then
+            front.active=true
+        elseif front.count>=3 then
             brain.NemesisFlakLine={point=focus,expires=now+42}
             front.active=true
         else
@@ -336,11 +346,88 @@ do
         return front
     end
 
-    function NemesisScreenBattery(state,team,units,now)
-        local lead
-        for _,u in units do
-            if guns[u.UnitId] and not u.Dead and not u:BeenDestroyed() then lead=u break end
+    -- A Megalith outruns its screen when the two are in different zones.
+    -- Draw a massed T3 counterattack away from the emplacement and back
+    -- into our own tanks. Leave other members of the formation available.
+    local function rallyPoint(brain,u,p,gun)
+        local tanks=M28UnitInfo.refCategoryMobileDFLand * categories.TECH3 - categories.EXPERIMENTAL
+        local incoming=0
+        for _,v in brain:GetUnitsAroundPoint(tanks,p,72,'Enemy') do
+            if policy.Seen(brain,v) and not v:IsUnitState('Attached') then incoming=incoming+1 end
         end
+        if incoming<10 then return end
+        local gap=distance(p,gun)
+        local x,z,n,close=0,0,0,0
+        for _,v in brain:GetUnitsAroundPoint(tanks,p,85,'Ally') do
+            if not v.Dead and v:GetAIBrain()==brain and v:GetFractionComplete()==1 and not v:IsUnitState('Attached') then
+                local pos=v:GetPosition()
+                if distance(pos,p)<26 then close=close+1 end
+                if distance(pos,gun)>gap+10 then
+                    x,z,n=x+pos[1],z+pos[3],n+1
+                end
+            end
+        end
+        if n<4 or close>=incoming then return end
+        x,z=x/n,z/n
+        local goal={x,GetTerrainHeight(x,z),z}
+        if distance(goal,gun)<=gap+8 or not usable(brain,goal)
+            or goal[2]<GetSurfaceHeight(x,z) or not u:CanPathTo(goal) then return end
+        local path,count,length=NavUtils.PathTo(M28UnitInfo.GetUnitPathingType(u),p,goal)
+        if not path or not count or count<1 or not length or length>distance(p,goal)*1.4+5 then return end
+        for i=1,count do
+            if distance(path[i],gun)<gap-2 or not usable(brain,path[i]) then return end
+        end
+        return goal
+    end
+
+    local function regroup(u,team,now)
+        if u.UnitId~='xrl0403' or u.Dead or u:BeenDestroyed() or u.NemesisRecovery then return false end
+        local brain=u:GetAIBrain()
+        if not policy.Allowed(brain,M28Team,M28Map,M28Overseer) or brain.M28Team~=team
+            or not allowed(brain,u) or now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100)<4 then return false end
+        local current=order(u)
+        if current and (current.NemesisRallyUntil or 0)>now and not u:IsIdleState() then
+            local queue=u:GetCommandQueue()
+            return not queue[2] and accepted(queue[1],nil,current.NemesisRallyPoint)
+        end
+        if now<(u.NemesisNextRally or 0) then return false end
+        u.NemesisNextRally=now+2
+        local pos=u:GetPosition()
+        local gun,gap
+        for _,v in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryT3PD,pos,86,'Enemy') do
+            if policy.Seen(brain,v) and v:GetFractionComplete()>=0.8 and groundRange(v)>=60 then
+                local p=v:GetPosition()
+                local d=distance(pos,p)
+                if not gap or d<gap then gun,gap=p,d end
+            end
+        end
+        if not gun or u:GetCommandQueue()[2] then return false end
+        local goal=rallyPoint(brain,u,pos,gun)
+        if not goal then return false end
+        M28Orders.IssueTrackedMove(u,goal,2,false,'NemRally',false)
+        local issued=order(u)
+        if issued and issued~=current and issued[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueMove
+            and accepted(u:GetCommandQueue()[1],nil,goal) then
+            issued.NemesisRallyUntil=now+14
+            issued.NemesisRallyPoint=goal
+            u.NemesisNextRally=now+35
+            return true
+        end
+        return false
+    end
+
+    function NemesisScreenBattery(state,team,units,now)
+        local lead,free
+        for i,u in units do
+            if not lead and guns[u.UnitId] and not u.Dead and not u:BeenDestroyed() then lead=u end
+            if u.UnitId=='xrl0403' and regroup(u,team,now) then
+                if not free then
+                    free={}
+                    for j=1,i-1 do free[j]=units[j] end
+                end
+            elseif free then table.insert(free,u) end
+        end
+        units=free or units
         if not lead then return units end
         local brain=lead:GetAIBrain()
         if not policy.Allowed(brain,M28Team,M28Map,M28Overseer) or brain.M28Team~=team then
