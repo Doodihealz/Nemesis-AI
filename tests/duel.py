@@ -1890,10 +1890,22 @@ M28Map.GetLandOrWaterZoneData=function()return {},{} end
 M28UnitInfo.refCategoryMex=7
 M28UnitInfo.IsUnitValid=function(u)return u and not u.Dead end
 M28UnitInfo.IsUnitRestricted=function()return false end
+function brain:CheckBlockingTerrain(a,b,arc)assert(arc=='none')return self.ridge end
+function brain:GetCurrentUnits(cat)return self.reserve and 5 or 1 end
+local NavUtils={PathTo=function(layer,start,finish)
+    if brain.routeBlocked then return nil end
+    local route=brain.bend and {brain.bend,finish} or {finish}
+    return route,table.getn(route),math.abs(start[1]-finish[1])
+end}
 function brain:GetArmyIndex()return 1 end
 function brain:GetUnitsAroundPoint(cat,p,r,side)
     if side=='Enemy' then return {enemy} end
-    if cat==screen then return self.remote and {} or {tank} end
+    if cat==screen then
+        if self.reserve and r>120 then return self.reserve end
+        if self.reserve and r==38 then return self.neighbors or self.reserve end
+        if self.reserve and r==112 and self.near then return {self.near} end
+        return self.remote and {} or {tank}
+    end
     if cat==7 then return self.rebuilt and {self} or {} end
     return {builder}
 end
@@ -1922,6 +1934,7 @@ M28Utilities.GetAngleFromAToB=function()return 0 end
 M28Utilities.MoveInDirection=function(p,a,d)return {p[1]+d,1,p[3]}end
 M28Orders.subrefiOrderType=1
 M28Orders.refiOrderIssueAggressiveMove=4
+M28Orders.refiOrderIssueMove=1
 function M28Orders.UpdateRecordedOrders(u)end
 local advances,clears=0,0
 function M28Orders.IssueTrackedAggressiveMove(u,dest,tolerance,append)
@@ -2053,6 +2066,105 @@ brain.identified=true lostAt(1,true) tank.x=65 run(548)
 test(borrow(548),'last guard dispatched')
 run(720)
 test(not brain.NemesisMexDetail and not brain.NemesisLostMex,'deadline releases guard and record')
+-- A lost marker is beyond the local response. The first candidate cannot
+-- reach it. A second spare can approach, but a worker must wait in fog.
+tick=350
+brain.NemesisLostMexCheck=nil
+brain.NemesisReserveCheck=nil
+brain.remote=true
+brain.identified=false
+brain.occupied=true
+builder.x=104
+builder.M28OrdersLastOrders=nil
+builder.job=nil
+tank.x=169
+tank.M28OrdersLastOrders=nil
+local blocked={}
+for k,v in tank do blocked[k]=v end
+blocked.x=135
+blocked.blocked=true
+local rear={}
+for k,v in tank do rear[k]=v end
+rear.x=180
+rear.blocked=true
+brain.reserve={blocked,tank,rear}
+brain.bend={220,1,10}
+test(not safeApproach(brain,tank:GetPosition(),p,159),'reject excessive land detour')
+brain.bend={180,1,10}
+test(safeApproach(brain,tank:GetPosition(),p,159)==181,'account for a bend in the path')
+brain.danger=169
+test(not safeApproach(brain,tank:GetPosition(),p,159),'resample after turning')
+brain.danger=nil brain.bend=nil
+local sent=commands
+lostAt(1,true)
+run(356)
+test(not brain.NemesisMexDetail,'allow a local response before scouting')
+brain.identified=true brain.near=rear run(358)
+test(not brain.NemesisMexDetail,'keep local response ahead of the reserve')
+brain.near=nil brain.routeBlocked=true run(360)
+brain.identified=false run(366)
+test(not brain.NemesisMexDetail,'no blind trip with an unknown route')
+brain.routeBlocked=false brain.danger=147 run(372)
+test(not brain.NemesisMexDetail,'enemy on route outside midpoint')
+brain.danger=nil brain.neighbors={tank,blocked} run(378)
+test(not brain.NemesisMexDetail,'keep two other defenders before borrowing')
+brain.neighbors=nil
+run(384)
+local assignment=brain.NemesisMexDetail
+test(assignment and assignment.escort==tank and not blocked.M28OrdersLastOrders,'next pathable spare covers the site')
+run(386)
+test(brain.NemesisMexDetail==assignment and commands==sent,'scout survives the next site review')
+tank.x=17 run(388)
+test(not assignment.covered and commands==sent,'unbuildable marker stays closed')
+brain.occupied=false run(390)
+brain.identified=true run(392)
+test(not assignment.covered and brain.NemesisMexDetail==assignment and commands==sent,'late contact resets clearance')
+brain.identified=false run(394)
+test(commands==sent,'recheck after enemy disappears')
+run(396)
+test(commands==sent+1 and assignment.builder==builder,'send distant worker under cover')
+brain.danger=104 run(398)
+test(not brain.NemesisMexDetail and not builder.job,'cancel endangered rebuild en route')
+brain.danger=nil
+
+-- A departing screen cannot be the only replacement for a defender.
+local dest={320,1,10}
+tank.x=169
+blocked.M28OrdersLastOrders={{1,dest}}
+test(not localCover(brain,tank:GetPosition(),tank,2),'outgoing tank does not cover home')
+blocked.M28OrdersLastOrders=nil
+test(not localCover(brain,tank:GetPosition(),tank,3),'preserve core garrison')
+test(localCover(brain,tank:GetPosition(),tank,2),'two spares remain in quiet territory')
+
+-- A new threat on the remaining route invalidates our move, not a later order.
+brain.identified=true
+lostAt(1,true)
+run(404)
+test(brain.NemesisMexDetail and brain.NemesisMexDetail.escort==tank,'dispatch a new reserve')
+brain.danger=147 run(410)
+test(not brain.NemesisMexDetail and not tank.M28OrdersLastOrders,'recheck remaining route')
+brain.danger=nil
+lostAt(1,true)
+run(416)
+tank.x=17 brain.identified=false brain.ridge=true
+run(418) run(420)
+test(brain.NemesisMexDetail and not brain.NemesisMexDetail.covered and commands==sent+1,'ridge prevents clearance')
+brain.ridge=nil
+run(422)
+test(brain.NemesisMexDetail.covered==422 and commands==sent+1,'observe unobstructed ground again')
+brain.danger=82 run(424)
+test(commands==sent+1,'refuse an unsafe worker path while holding the pad')
+brain.danger=nil run(426)
+test(commands==sent+2,'guarded worker after second unobstructed review')
+tank.M28OrdersLastOrders=replacement
+run(428)
+test(not brain.NemesisMexDetail and not builder.job and tank.M28OrdersLastOrders==replacement,'release the worker on escort diversion')
+tank.M28OrdersLastOrders=nil
+tank.x=169 brain.identified=true
+tick=630
+lostAt(1,true) run(634)
+test(not brain.NemesisMexDetail,'no trip that misses the response window')
+
 
 """)
     engineer = (ai/'M28Engineer.lua').read_text()

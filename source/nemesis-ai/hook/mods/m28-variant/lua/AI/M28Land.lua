@@ -1139,6 +1139,33 @@ do
             or M28Conditions.IsTargetNearActiveNukeTarget(p, brain.M28Team, 65)
     end
 
+    -- Use the original midpoint check for short trips. For a distant
+    -- response, sample the land route itself, including bends around cliffs.
+    local function safeApproach(brain, origin, goal, span, localTrip)
+        if localTrip or span <= 72 then
+            local mid = {(origin[1]+goal[1])*0.5, (origin[2]+goal[2])*0.5, (origin[3]+goal[3])*0.5}
+            if not exposed(brain, mid) then return span end
+            return
+        end
+        local path, count, length = NavUtils.PathTo(M28Map.refPathingTypeLand, origin, goal)
+        if not path or not count or count < 1 or count > 80 or not length or length > span * 1.35 then return end
+        local previous, travel, nextCheck = origin, 0, 22
+        for i = 1, count + 1 do
+            local point = path[i] or goal
+            local leg = M28Utilities.GetDistanceBetweenPositions(previous, point)
+            if travel + leg > span * 1.35 then return end
+            while nextCheck <= travel + leg do
+                local fraction = (nextCheck - travel) / leg
+                local x = previous[1] + (point[1] - previous[1]) * fraction
+                local z = previous[3] + (point[3] - previous[3]) * fraction
+                if exposed(brain, {x,GetTerrainHeight(x,z),z}) then return end
+                nextCheck = nextCheck + 22
+            end
+            previous, travel = point, travel + leg
+        end
+        return math.max(span, travel, length)
+    end
+
     local function freeBuilder(u, brain, now)
         local E = M28Engineer
         if not M28UnitInfo.IsUnitValid(u) or u:GetAIBrain() ~= brain or u:GetFractionComplete() < 1
@@ -1163,14 +1190,16 @@ do
             or E.NemesisMexUnsafe(brain, p) or M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex())
             or not brain:CanBuildStructureAt(id, p) then return end
         local distance = M28Utilities.GetDistanceBetweenPositions
-        local worker, best = nil, site.covered and 72 or 46
+        local worker, best = nil, site.covered and (site.rally and 118 or 72) or 46
         for _, u in brain:GetUnitsAroundPoint(categories.TECH1 * M28UnitInfo.refCategoryEngineer, p, best, 'Ally') do
             if freeBuilder(u, brain, now) and u:CanBuild(id) then
                 local start = u:GetPosition()
                 local d = distance(p, start)
                 if d < best and not exposed(brain, start) and u:CanPathTo(p) then
-                    local mid = {(start[1]+p[1])*0.5, (start[2]+p[2])*0.5, (start[3]+p[3])*0.5}
-                    if not exposed(brain, mid) then worker, best = u, d end
+                    local travel = safeApproach(brain, start, p, d)
+                    if travel and travel < best and (travel <= 72 or now + travel / 2 + 15 < math.min(site.expires, 720)) then
+                        worker, best = u, travel
+                    end
                 end
             end
         end
@@ -1186,7 +1215,7 @@ do
             E.TrackEngineerAction(worker, E.refActionBuildMex, true, 1)
             site.builder, site.buildOrder = worker, order
             site.approach = orders[1]
-            if site.escort then site.stop = math.min(site.expires, now + 65) end
+            if site.escort then site.stop = math.min(site.expires, now + math.max(65, best / 2 + 22)) end
             site.retry = now + 25
         end
     end
@@ -1234,6 +1263,7 @@ do
         end
         if brain.NemesisMexDetail == site then brain.NemesisMexDetail = nil end
         site.escort, site.order, site.covered, site.request = nil, nil, nil, nil
+        site.rally, site.recheck = nil, nil
         site.recruit = now + 22
     end
 
@@ -1256,18 +1286,37 @@ do
         local _, state = M28Map.GetLandOrWaterZoneData(u:GetPosition(), true, brain.M28Team)
         if urgent(state) then return false end
         if site.builder and (not restoring(brain, site) or exposed(brain, site.builder:GetPosition())) then return false end
-        if not onSite(u, p) then return not site.covered and not u:IsIdleState() end
-        if site.target then return not site.covered end
+        if not onSite(u, p) then
+            if site.covered or u:IsIdleState() then return false end
+            if site.rally and now >= site.recheck then
+                site.recheck = now + 6
+                local start = u:GetPosition()
+                local span = M28Utilities.GetDistanceBetweenPositions(start, site.rally)
+                if exposed(brain, start) or not safeApproach(brain, start, site.rally, span) then return false end
+            end
+            return true
+        end
+        -- A blip can resolve just after the tank arrives. Let the existing
+        -- attack-move clear it, then require two fresh, buildable observations.
+        if site.target then
+            site.covered = nil
+            return not site.builder
+        end
+        if not site.builder and site.rally and (brain:CheckBlockingTerrain(u:GetPosition(), p, 'none')
+            or not brain:CanBuildStructureAt(site.id, p)) then
+            site.covered = nil
+            return true
+        end
         if not site.covered then
             site.covered = now
-            site.stop = now + 14
+            site.stop = math.min(site.expires, now + (site.rally and 24 or 14))
         end
         return true
     end
 
     -- Check for work once per site review, not once per combat zone.
     -- Don't pull another tank into a fight already being handled locally.
-    local function needsTank(brain, site, now)
+    local function needsTank(brain, site, now, radius)
         if brain.NemesisMexDetail or now < (site.recruit or 0) or now + 12 >= site.expires
             or exposed(brain, site.p) then return false end
         local area, state = M28Map.GetLandOrWaterZoneData(site.p, true, brain.M28Team)
@@ -1277,7 +1326,7 @@ do
             if M28UnitInfo.IsUnitValid(u) and not u:IsUnitState('Attached') then return false end
         end
         local support = false
-        for _, u in brain:GetUnitsAroundPoint(categories.TECH1 * M28UnitInfo.refCategoryEngineer, site.p, 85, 'Ally') do
+        for _, u in brain:GetUnitsAroundPoint(categories.TECH1 * M28UnitInfo.refCategoryEngineer, site.p, radius, 'Ally') do
             if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain and not u:IsUnitState('Attached') then
                 if M28Utilities.GetDistanceBetweenPositions(u:GetPosition(), site.p) <= 14 then return false end
                 if u:GetFractionComplete() == 1 and u:CanBuild(site.id) then support = true end
@@ -1286,19 +1335,23 @@ do
         return support
     end
 
-    local function approachMex(brain, site, u, now)
+    local function approachMex(brain, site, u, now, reserve)
         local p, origin = site.p, u:GetPosition()
         local _, state = M28Map.GetLandOrWaterZoneData(origin, true, brain.M28Team)
         if urgent(state) or exposed(brain, origin) or exposed(brain, p) then return false end
-        local mid = {(origin[1]+p[1])*0.5, (origin[2]+p[2])*0.5, (origin[3]+p[3])*0.5}
-        if exposed(brain, mid) or not u:CanPathTo(p) then return false end
+        if not u:CanPathTo(p) then return false end
         -- Stop short of the build pad. Attack-move lets the tank clear
         -- nearby opposition without following a target through fog.
         local aim = M28Utilities.MoveInDirection(p, M28Utilities.GetAngleFromAToB(p, origin), 7, true, true, false)
         if not aim or not u:CanPathTo(aim) then return false end
+        local goal = reserve and aim or p
+        local span = M28Utilities.GetDistanceBetweenPositions(origin, goal)
+        local travel = safeApproach(brain, origin, goal, span, not reserve)
+        if not travel or (reserve and now + travel / 2 + 20 >= math.min(site.expires, 720)) then return false end
         M28Orders.UpdateRecordedOrders(u)
         local q = u[M28Orders.reftiLastOrders]
         local previous = q and q[1]
+        if not Ready(u, now) then return false end
         -- The tracked navigator assumes a previous order when replacing
         -- a move. Append only for a genuinely empty, idle queue.
         if previous then
@@ -1310,9 +1363,9 @@ do
                 -- A committed attack can only screen its own objective.
                 if remaining > 12 then return false end
             else
-                -- Preserve local rally orders. Only interrupt a transit
-                -- move when the marker is already along that route.
-                if remaining <= 12 or distance(origin, p) + remaining > distance(origin, dest) + 6 then return false end
+                -- Only a reserve with replacement cover may leave its transit
+                -- route. Never replace an attack or an order aimed at the pad.
+                if remaining <= 12 or (not reserve and distance(origin, p) + remaining > distance(origin, dest) + 6) then return false end
             end
         elseif not u:IsIdleState() then return false end
         M28Orders.IssueTrackedAggressiveMove(u, aim, 1, not previous, 'NemMexClear', false)
@@ -1321,9 +1374,77 @@ do
         if not order or order == previous or q[2] or order[M28Orders.subrefiOrderType] ~= M28Orders.refiOrderIssueAggressiveMove
             or not order[M28Orders.subreftOrderPosition]
             or M28Utilities.GetDistanceBetweenPositions(order[M28Orders.subreftOrderPosition], aim) >= 1 then return false end
-        site.escort, site.order, site.stop = u, order, now + 52
+        site.escort, site.order, site.stop = u, order, math.min(site.expires, now + (reserve and math.max(52, travel / 2 + 10) or 52))
+        if reserve then site.rally, site.recheck = aim, now + 6 end
         brain.NemesisMexDetail = site
         return true
+    end
+
+    local function spareTank(brain, u, now)
+        return M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain and EntityCategoryContains(screen * categories.TECH1, u.UnitId)
+            and Ready(u, now) and not u.NemesisRecovery and not u.NemesisBattery and not u:IsUnitState('Attached')
+            and now >= (u.NemesisWingUntil or 0)
+    end
+
+    -- Do not count departing units as home defenders. A reinforcement
+    -- already marching out can split from a group on a quiet route.
+    local function localCover(brain, origin, leaving, minimum)
+        local orders = leaving[M28Orders.reftiLastOrders]
+        local move = orders and orders[1]
+        local goal = move and move[M28Orders.subreftOrderPosition]
+        local distance = M28Utilities.GetDistanceBetweenPositions
+        local departing = goal and move[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueMove
+            and distance(origin, goal) > 38
+        for _, u in brain:GetUnitsAroundPoint(screen, origin, 38, 'Ally') do
+            if u ~= leaving and M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain
+                and (M28Orders.bDontConsiderCombinedArmy or u.M28Active) and not u:IsUnitState('Attached')
+                and not u.NemesisRecovery and u:GetFractionComplete() >= 1 and u:GetHealth() >= u:GetMaxHealth() * 0.7 then
+                local q = u[M28Orders.reftiLastOrders]
+                local order = q and q[1]
+                local dest = order and order[M28Orders.subreftOrderPosition]
+                if departing or (not order and u:IsIdleState()) or (dest and not q[2]
+                    and order[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueMove and distance(origin, dest) <= 38) then
+                    minimum = minimum - 1
+                    if minimum == 0 then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    local localRange = 112
+
+    -- A quiet rally group may never be passed to zone combat. Only borrow
+    -- one of its reinforcements if others can stay behind to defend it.
+    local function callReserve(brain, site, now)
+        if now < (brain.NemesisReserveCheck or 0) or brain:GetCurrentUnits(screen) < 3 then return end
+        if brain:GetUnitsAroundPoint(screen, site.p, localRange, 'Ally')[1] then return end
+        brain.NemesisReserveCheck = now + 5
+        local choices = {}
+        for _, u in brain:GetUnitsAroundPoint(screen * categories.TECH1, site.p, 188, 'Ally') do
+            if spareTank(brain, u, now) then
+                local d = M28Utilities.GetDistanceBetweenPositions(u:GetPosition(), site.p)
+                if d > localRange and now + d / 2 + 20 < math.min(site.expires, 720) then
+                    -- Bound the number of expensive route checks per review.
+                    for i = 1, 4 do
+                        if not choices[i] or choices[i].d > d then
+                            choices[4] = nil
+                            table.insert(choices, i, {u=u, d=d})
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        for _, pick in choices do
+            local origin = pick.u:GetPosition()
+            local _, state = M28Map.GetLandOrWaterZoneData(origin, true, brain.M28Team)
+            if not urgent(state) and not state[M28Map.subrefbLZWantsDFSupport] then
+                local minimum = state[M28Map.subrefLZbCoreBase] and 3 or 2
+                if localCover(brain, origin, pick.u, minimum)
+                    and approachMex(brain, site, pick.u, now, true) then return true end
+            end
+        end
     end
 
     local function screenMex(state, team, units, now)
@@ -1345,13 +1466,11 @@ do
                 end
             end
         elseif not urgent(state) and (not state[M28Map.subrefLZbCoreBase] or units[4]) then
-            local best, chosen = 112
+            local best, chosen = localRange
             for _, site in brain.NemesisLostMex do
                 if site.request and visibleMex(brain, site.target) then
                     for i, u in units do
-                        if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain and EntityCategoryContains(screen * categories.TECH1, u.UnitId)
-                            and Ready(u, now) and not u.NemesisRecovery and not u.NemesisBattery and not u:IsUnitState('Attached')
-                            and now >= (u.NemesisWingUntil or 0) then
+                        if spareTank(brain, u, now) then
                             local d = M28Utilities.GetDistanceBetweenPositions(u:GetPosition(), site.p)
                             if d > 26 and d < best then best, index, chosen = d, i, site end
                         end
@@ -1403,7 +1522,7 @@ do
                     end
                 elseif site.target then
                     site.spotter = nil
-                    if not (site.builder and restoring(brain, site)) and needsTank(brain, site, now) then
+                    if not (site.builder and restoring(brain, site)) and needsTank(brain, site, now, 85) then
                         site.builder = nil
                         site.request, site.key, brain.NemesisMexRequest = true, key, true
                     end
@@ -1423,6 +1542,14 @@ do
                         rebuild(brain, site, now)
                     end
                     site.spotter, site.observed = spotter, now
+                end
+                -- A confirmed takeover can outlast the scout's vision.
+                -- Revisit only its fixed marker, never the unseen enemy.
+                if site.contested and not own and not brain.NemesisMexDetail and not site.spotter
+                    and now >= (brain.NemesisReserveCheck or 0)
+                    and (site.request or (not (site.builder and restoring(brain, site)) and needsTank(brain, site, now, 118)))
+                    and callReserve(brain, site, now) then
+                    site.key, site.builder, brain.NemesisMexRequest = key, nil, nil
                 end
             end
         end
