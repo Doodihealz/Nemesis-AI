@@ -373,27 +373,59 @@ do
     -- Keep its normal mix. Limit the new policy to known T1 factories.
     local batteryFactories = {uab0101=true, urb0101=true, xsb0101=true}
 
-    -- Only substitute a tank request in a normal land duel. Explicit jobs,
-    -- emergency production and the specialized opening keep precedence.
-    local function duelArtillery(brain, factory, bp, upgrade)
+    -- Protect explicit orders, emergency production and the opening.
+    -- Only the Cybran scout path can draw from a non-tank order.
+    local function duelProduction(brain, factory, bp, upgrade)
         if not brain.NemesisAI or brain.NemesisPass or not bp or upgrade
-            or not batteryFactories[factory.UnitId]
-            or not EntityCategoryContains(armor, bp) or factory[refsFactoryNextBlueprintOverride]
+            or not batteryFactories[factory.UnitId] or factory[refsFactoryNextBlueprintOverride]
             or brain.NemesisLastLine or brain.NemesisReturnLine
             or factory:GetAIBrain() ~= brain or not (M28Orders.bDontConsiderCombinedArmy or factory.M28Active) then return end
+        local mole = factory.UnitId == 'urb0101' and bp == 'url0101'
+        if not mole and not EntityCategoryContains(armor, bp) then return end
         local now = GetGameTimeSeconds()
-        if now < 180 or now >= 780 or not LandDuel(brain, M28Team, M28Map, M28Overseer)
+        if mole then
+            if now < 300 or now >= 900 or (now >= 420 and not brain.NemesisSupportOpening) then return end
+        elseif now < 180 or now >= 780 then return end
+        if not LandDuel(brain, M28Team, M28Map, M28Overseer)
             or factory:GetHealth() < factory:GetMaxHealth() * 0.88 then return end
         local tanks = brain:GetCurrentUnits(armor)
-        if tanks < 4 or brain:GetCurrentUnits(mobileGuns) >= math.min(14, math.floor(tanks / 2)) then return end
+        if tanks < 4 then return end
+        if mole then
+            if brain:GetCurrentUnits(categories.url0101) < 8 then return end
+            -- When the commander stops for an early upgrade on our side of
+            -- a land duel, cover the expansion. Ignore later upgrades by a
+            -- commander returning from the front.
+            if not brain.NemesisSupportOpening then
+                local span = brain[M28Overseer.refiDistanceToNearestEnemyBase] or 0
+                if span < 320 or span >= 600 then return end
+                local acu = brain:GetListOfUnits(categories.COMMAND, false, true)[1]
+                if not M28UnitInfo.IsUnitValid(acu) or acu:GetAIBrain() ~= brain
+                    or not acu:IsUnitState('Upgrading') then return end
+                local home = M28Map.GetPlayerStartPosition(brain)
+                if not home or M28Utilities.GetDistanceBetweenPositions(home, acu:GetPosition()) >= span / 3 then return end
+                -- Cover our extractors and leave a construction team at home
+                -- before converting cheap scouting orders into heavier units.
+                if brain:GetCurrentUnits(builders) < math.max(20, brain:GetCurrentUnits(M28UnitInfo.refCategoryMex) + 4) then return end
+                brain.NemesisSupportOpening = true
+            end
+            -- Alternate by completed builds so repeated queue checks agree.
+            -- Below the worker reserve, share spare scout slots with engineers.
+            local id = 'url0103'
+            if brain:GetCurrentUnits(builders) < 32 and math.mod(factory[refiTotalBuildCount] or 0, 2) == 0 then
+                id = 'url0105'
+            end
+            if factory:CanBuild(id) and not M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex()) then return id end
+            return
+        end
+        if brain:GetCurrentUnits(mobileGuns) >= math.min(14, math.floor(tanks / 2)) then return end
         local id = GetBlueprintThatCanBuildOfCategory(brain, mobileGuns, factory, true)
         if id and factory:CanBuild(id) and not M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex()) then return id end
     end
 
     GetBlueprintToBuildForLandFactory = function(brain, factory)
         local bp, upgrade = lineOrder(brain, factory)
-        local gun = duelArtillery(brain, factory, bp, upgrade)
-        if gun then return gun, false end
+        local replacement = duelProduction(brain, factory, bp, upgrade)
+        if replacement then return replacement, false end
         if bp == 'url0107' and not upgrade then
             local hq = hopliteHQ(brain, factory)
             if hq then return hq, false end

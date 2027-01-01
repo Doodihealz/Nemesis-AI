@@ -960,6 +960,7 @@ tick=900 test(output()==id,'resume scout queue')
 local M28Orders={bDontConsiderCombinedArmy=true}
 local refsFactoryNextBlueprintOverride='M28FaOvrd'
 local refiTotalBuildCount='M28FacTotBC'
+local M28Utilities={}
 local t1Engineers,builders,armor,mobileGuns=1,2,3,5
 local contains=EntityCategoryContains
 local function EntityCategoryContains(category,id)
@@ -1047,7 +1048,7 @@ units[armor]=6 order('artillery','new pair adds a gun slot')
 units[armor]=40 units[mobileGuns]=14 order('tank','cap')
 units[mobileGuns]=0
 for _,key in {'NemesisPass','NemesisLastLine','NemesisReturnLine','NemesisSeaUntil','NemesisFallback','Human','M28Easy'} do
-    brain[key]={start=0} test(not duelArtillery(brain,f,'tank',false),key) brain[key]=nil
+    brain[key]={start=0} test(not duelProduction(brain,f,'tank',false),key) brain[key]=nil
 end
 roster.enemies[2]={} order('tank','no 1v2 substitution') roster.enemies[2]=nil
 roster.friends[2]={} order('tank','no shared army') roster.friends[2]=nil
@@ -1074,6 +1075,82 @@ request='tank' upgrade=true
 bp,up=dispatch() test(bp=='tank' and up,'preserve upgrade') upgrade=false
 tick=779 order('artillery','last eligible second')
 tick=780 order('tank','window closes')
+
+-- Share surplus Mole orders, leaving the regular battery cap intact.
+f.UnitId='urb0101'
+f.CanBuild=function(self,id) return build and (id=='url0103' or id=='url0105') end
+categories.url0101=6
+request='url0101'
+units[builders]=32
+f.M28FacTotBC=20
+units[6],units[armor],units[mobileGuns]=8,4,14
+local home={0,0,0}
+local acu={IsUnitState=function(self,tag) return tag=='Upgrading' and self.upgrading end,
+    GetAIBrain=function() return brain end,GetPosition=function() return {90,0,0} end}
+M28Utilities.GetDistanceBetweenPositions=function(a,b) return b[1]-a[1] end
+M28Map.GetPlayerStartPosition=function() return home end
+M28UnitInfo.IsUnitValid=function(u) return u and not u.Dead end
+brain.GetListOfUnits=function() return {acu} end
+local function opening(span)
+    brain.M28ODistToNearestEnemyBase=span
+    brain.NemesisSupportOpening=nil
+end
+opening(465)
+acu.upgrading=true
+tick=299 order(request,'preserve early scouts')
+tick=420 order(request,'late factory cannot start policy')
+tick=300
+acu.upgrading=false order(request,'no commander upgrade')
+acu.upgrading=true
+acu.Dead=true order(request,'lost commander') acu.Dead=nil
+acu.GetPosition=function() return {155,0,0} end
+order(request,'commander leading push')
+acu.GetPosition=function() return {90,0,0} end
+home=nil order(request,'unknown home') home={0,0,0}
+f.M28FaOvrd=true order(request,'explicit scout') f.M28FaOvrd=nil
+test(not brain.NemesisSupportOpening,'no activation from rejected orders')
+units[4],units[builders]=12,19
+order(request,'worker floor before activation')
+units[builders]=20
+order('url0105','construction reserve ready')
+opening(465)
+units[4],units[builders]=18,21
+order(request,'expansion lacks spare builders')
+test(not brain.NemesisSupportOpening,'worker shortage cannot activate')
+units[builders]=22
+order('url0105','commander upgrading near home')
+units[4],units[builders]=4,32
+acu.upgrading=false
+tick=420 order('url0103','cover after upgrade')
+tick=419 acu.upgrading=true
+opening(465) order('url0103','last activation second')
+units[builders]=31
+order('url0105','worker below reserve')
+order('url0105','recheck same factory slot')
+restricted=true order(request,'restricted worker') restricted=false
+f.M28FacTotBC=21 order('url0103','odd slot keeps artillery')
+f.M28FacTotBC=22 order('url0105','next even slot')
+units[builders]=32 order('url0103','worker reserve met')
+units[6]=7 order(request,'replace lost scout') units[6]=8
+units[armor]=3 order(request,'no tank cover') units[armor]=4
+opening(nil) order(request,'unknown travel distance')
+opening(319) order(request,'short rush')
+opening(320) order('url0103','medium front')
+opening(600) order(request,'long front')
+opening(599) order('url0103','upper edge')
+for _,key in {'NemesisPass','NemesisLastLine','NemesisReturnLine','NemesisFallback','Human'} do
+    brain[key]={start=0} order(request,key) brain[key]=nil
+end
+roster.enemies[2]={} order(request,'outnumbered') roster.enemies[2]=nil
+brain.path=false order(request,'island') brain.path=true
+brain.NemesisAI=false order(request,'other AI') brain.NemesisAI=true
+f.UnitId='uab0101' order(request,'other factory') f.UnitId='urb0101'
+f.M28FaOvrd=true order(request,'explicit scout') f.M28FaOvrd=nil
+upgrade=true bp,up=dispatch() test(bp==request and up,'preserve upgrade') upgrade=false
+build=false order(request,'unavailable Medusa') build=true
+restricted=true order(request,'restricted Medusa') restricted=false
+tick=899 order('url0103','final surplus slot')
+tick=900 order(request,'resume normal scouts')
 
 
 """)
