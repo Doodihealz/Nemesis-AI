@@ -1872,7 +1872,8 @@ local M28Engineer={refActionBuildMex=5,refbPrimaryBuilder='busy',reftQueuedBuild
     refiAssignedAction='job',NemesisBuilderExposed=function(b,pos)return pos[1]==b.danger end,
     NemesisMexUnsafe=function() return false end, CanBuildAtLocation=function()return not brain.reserved end,
     GetLocationToMoveForConstruction=function()return p end,
-    TrackEngineerAction=function(u,action)assert(u==builder and action==5)tracked=tracked+1 end}
+    TrackEngineerAction=function(u,action)assert(u==builder and action==5)tracked=tracked+1 u.job=action u.M28EngAssignedAction=1 end,
+    ClearEngineerTracking=function(u)u.job=nil u.M28EngAssignedAction=nil end}
 -- The standalone build inlines the order keys.
 local M28Orders={bDontConsiderCombinedArmy=true,reftiLastOrders='M28OrdersLastOrders',refiOrderCount='M28OrdersCount',
     subreftOrderPosition=2,subrefsOrderBlueprint=4}
@@ -1892,8 +1893,8 @@ M28UnitInfo.IsUnitRestricted=function()return false end
 function brain:GetArmyIndex()return 1 end
 function brain:GetUnitsAroundPoint(cat,p,r,side)
     if side=='Enemy' then return {enemy} end
-    if cat==screen then return {tank} end
-    if cat==7 then return self.rebuilt and {{}} or {} end
+    if cat==screen then return self.remote and {} or {tank} end
+    if cat==7 then return self.rebuilt and {self} or {} end
     return {builder}
 end
 function brain:CanBuildStructureAt()return not self.occupied end
@@ -1910,6 +1911,29 @@ function builder:IsPaused()return false end
 function builder:IsIdleState()return true end
 function builder:CanBuild()return true end
 function builder:CanPathTo()return not self.blocked end
+function brain:GetFractionComplete()return self.foundation and 0.5 or 1 end
+local nativeCategory=EntityCategoryContains
+local function EntityCategoryContains(cat,id)return cat==screen and id=='tank' or nativeCategory(cat,id)end
+local function Ready(u)return not u.busy end
+tank.UnitId='tank'
+function tank:IsIdleState()return not self.M28OrdersLastOrders end
+function tank:CanPathTo()return not self.blocked end
+M28Utilities.GetAngleFromAToB=function()return 0 end
+M28Utilities.MoveInDirection=function(p,a,d)return {p[1]+d,1,p[3]}end
+M28Orders.subrefiOrderType=1
+M28Orders.refiOrderIssueAggressiveMove=4
+function M28Orders.UpdateRecordedOrders(u)end
+local advances,clears=0,0
+function M28Orders.IssueTrackedAggressiveMove(u,dest,tolerance,append)
+    assert(append or u.M28OrdersLastOrders)
+    if u.reject then return end
+    advances=advances+1
+    u.M28OrdersLastOrders={{4,dest}}
+end
+function M28Orders.IssueTrackedClearCommands(u)
+    clears=clears+1
+    u.M28OrdersLastOrders=nil
+end
 """ + event + review + """
 tick=300
 local function lostAt(army,complete,duplicate)
@@ -1946,6 +1970,90 @@ brain.rebuilt=true run(336)
 test(not brain.NemesisLostMex,'allied foundation releases site')
 lostAt(1,true) brain.rebuilt=false run(490)
 test(not brain.NemesisLostMex and commands==2,'expired site forgotten')
+
+-- The enemy holds a lost site. A genuine spare approaches, then holds
+-- within sight through the foundation. Danger and new orders take priority.
+brain.remote=true
+builder.x=70
+tank.x=65
+lostAt(1,true)
+local function borrow(t)
+    tick=t
+    return screenMex({},1,{tank},t)[1]==nil
+end
+run(494)
+test(not borrow(494),'unseen enemy cannot trigger a sortie')
+brain.identified=true
+brain.danger=10 run(496)
+test(not borrow(496),'defended site')
+brain.danger=nil run(498)
+tank.busy=true
+test(not borrow(498),'tank with prior assignment')
+tank.busy=nil tank.blocked=true
+test(not borrow(498),'no land route')
+tank.blocked=nil
+local attack={{4,{-25,1,10}}}
+tank.M28OrdersLastOrders=attack
+test(not borrow(498) and tank.M28OrdersLastOrders==attack,'protect attack on a different objective')
+tank.M28OrdersLastOrders={{1,p}}
+test(not borrow(498),'preserve move already aimed at marker')
+tank.M28OrdersLastOrders={{1,{90,1,10}}}
+test(not borrow(498),'do not reverse a passing unit')
+tank.M28OrdersLastOrders=nil tank.reject=true
+test(not borrow(498) and not brain.NemesisMexDetail,'refused tank order retains roster')
+tank.reject=nil
+test(borrow(498) and borrow(499) and advances==1 and commands==2,'one guard and no engineer while occupied')
+tank.x=17 run(500)
+test(commands==2,'arrival alone is insufficient')
+brain.identified=false run(502)
+test(commands==2,'wait for a second clear observation')
+run(504)
+test(commands==3 and tracked==2 and borrow(504),'covered approach reaches a delayed worker')
+brain.rebuilt=true brain.foundation=true run(506)
+test(brain.NemesisMexDetail and borrow(506),'hold for construction')
+brain.foundation=nil run(508)
+test(not brain.NemesisMexDetail and clears==1 and not brain.NemesisLostMex,'release on completion')
+
+brain.rebuilt=false brain.identified=true tank.x=65
+lostAt(1,true) run(512)
+tank.M28OrdersLastOrders={{1,{-45,1,10}}}
+test(borrow(512),'use a transit move passing through the site')
+local replacement={{3,p}}
+tank.M28OrdersLastOrders=replacement
+run(514)
+test(not brain.NemesisMexDetail and tank.M28OrdersLastOrders==replacement and clears==1,'preserve new movement')
+tank.M28OrdersLastOrders=nil
+lostAt(1,true) run(518)
+tank.M28OrdersLastOrders={{4,p}}
+test(borrow(518),'screen the same attack objective off the build pad')
+lostAt(1,true) run(520)
+test(not brain.NemesisMexDetail and clears==2,'a second loss cannot strand an old guard')
+run(522)
+test(borrow(522),'eligible after delay')
+brain.danger=10 run(524)
+test(not brain.NemesisMexDetail and clears==3 and commands==3,'abort on threat without sending worker')
+brain.danger=nil
+local function coveredJob(t)
+    lostAt(1,true)
+    tank.x=65 brain.identified=true
+    run(t+4)
+    test(borrow(t+4),'eligible reserve')
+    tank.x=17 brain.identified=false
+    run(t+6) run(t+8)
+end
+coveredJob(524)
+test(commands==4 and tracked==3,'new tracked trip')
+brain.danger=70 run(534) brain.danger=nil
+test(not brain.NemesisMexDetail and not builder.M28OrdersLastOrders and not builder.job,'cancel exposed approach')
+coveredJob(534)
+test(commands==5 and tracked==4,'retry on independent loss')
+builder.M28OrdersLastOrders=replacement run(544)
+test(not brain.NemesisMexDetail and builder.M28OrdersLastOrders==replacement,'leave reassigned engineer alone')
+brain.identified=true lostAt(1,true) tank.x=65 run(548)
+test(borrow(548),'last guard dispatched')
+run(720)
+test(not brain.NemesisMexDetail and not brain.NemesisLostMex,'deadline releases guard and record')
+
 """)
     engineer = (ai/'M28Engineer.lua').read_text()
     start = engineer.index('    local unfinishedMex=GetPartCompleteBuildingInZone')

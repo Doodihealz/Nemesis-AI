@@ -143,6 +143,10 @@ local NemesisScreenRecovery=function(units)return units end
 local NemesisScreenBattery=function(state,team,units)return units end
 local sendBatteryHunters=function(team,units)return units end
 local shellFactory=function(team,units)return units end
+local function screenMex(state,team,units,t)
+    test(units[1]==c and not units[2],'extractor guard cannot borrow the assigned commander hunters')
+    return units
+end
 local FormColumn=function(state,team,plateau,zone,units)return units end
 local SplitWing=function(data,state,team,plateau,zone,units)return units end
 local NemesisManageCombatUnitsInLandZone=function(data,state,team,plateau,zone,units)return units end
