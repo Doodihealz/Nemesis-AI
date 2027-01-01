@@ -750,7 +750,14 @@ do
         local now = GetGameTimeSeconds()
         return now >= 240 and now < 960 and not data[M28Map.subrefbPacifistArea]
             and not state[M28Map.subrefLZbSharedHumanBase]
-            and LandDuel(owner, M28Team, M28Map, M28Overseer,true)
+            and (LandDuel(owner, M28Team, M28Map, M28Overseer,true)
+                -- Between minutes four and ten, an outnumbered Cybran base
+                -- can answer the planner's first emergency request before
+                -- the local mobile screen is overrun. Never order a second gun.
+                or (now < 600 and owner.NemesisCloseFront == false
+                    and state[M28Map.subrefLZbCoreBase] and state[M28Map.subrefbDangerousEnemiesInThisLZ]
+                    and owner[M28Map.refbCanPathToEnemyBaseWithLand] and not owner.NemesisFallback
+                    and not owner.NemesisSeaUntil and owner:GetFactionIndex() == M28UnitInfo.refFactionCybran))
             and M28Utilities.IsTableEmpty(EntityCategoryFilterDown(M28UnitInfo.refCategoryPD,
                 state[M28Map.subreftoLZOrWZAlliedUnits] or {}))
     end
@@ -798,9 +805,15 @@ do
         end
         local power, pending = completed(M28UnitInfo.refCategoryT1Power, 36, true)
         local step, count = refActionBuildPower, power
-        if power >= 2 then
+        -- On an outnumbered Cybran start, four early extractors can stall
+        -- the first escorts. Keep the two-generator opening for close rushes,
+        -- nearby hydros and sparse starts. Still hand off on low power below.
+        local extraPower = brain.NemesisCloseFront == false and plan.core >= 4 and not plan.hydro
+            and brain:GetFactionIndex() == M28UnitInfo.refFactionCybran
+        local generators = extraPower and 3 or 2
+        if power >= generators then
             local mex, building = completed(M28UnitInfo.refCategoryMex, 30, false)
-            step, count, pending = refActionBuildMex, 2 + mex, building
+            step, count, pending = refActionBuildMex, generators + mex, building
             if mex >= plan.core then
                 local hydro, site = completed(M28UnitInfo.refCategoryHydro, 90, false)
                 if not plan.hydro or hydro > 0 then

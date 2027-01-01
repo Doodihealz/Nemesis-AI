@@ -729,6 +729,68 @@ M28Orders.bDontConsiderCombinedArmy=false test(not run() and redirected==0,'unco
 
 for layout,ai in (('standalone',root/'lua/AI'),('mixed',root/'hook/mods/m28-variant/lua/AI')):
     engineer = (ai/'M28Engineer.lua').read_text()
+
+    opening = engineer[engineer.index('    function NemesisOpeningStep('):engineer.index('    local function powerReserve(')]
+    check(layout+' opening power and expansion', """
+local refActionBuildPower,refActionBuildMex,refActionBuildHydro=4,1,2
+local function separatedStart() return false end
+local M28Utilities={GetDistanceBetweenPositions=function(site) return site end,
+    GetTravelDistanceBetweenPositions=function(home,site) return site end}
+M28Map.subrefLZbCoreBase='ZCore' M28Map.subrefLZbSharedHumanBase='SHmCr'
+M28Map.subrefbDangerousEnemiesInThisLZ='HasDangEnemy'
+M28Map.subrefLZOrWZMexLocations='MexLoc' M28Map.subrefHydroLocations='HydroLoc'
+M28UnitInfo.refCategoryT1Power=4 M28UnitInfo.refCategoryMex=5 M28UnitInfo.refFactionCybran=3
+function M28UnitInfo.IsUnitValid() return true end
+local state={ZCore=true}
+local data={MexLoc={8,10,20,30},HydroLoc={91}}
+function M28Map.GetPlayerStartPosition() return {0,0,0} end
+function M28Map.GetLandOrWaterZoneData() return data,state end
+local function building(fraction)
+    return {GetAIBrain=function()return brain end,GetFractionComplete=function()return fraction end}
+end
+local power={building(1),building(1)}
+function brain:GetUnitsAroundPoint(cat) return cat==4 and power or {} end
+function brain:GetCurrentUnits(cat) assert(cat==3) return 1 end
+function brain:GetEconomyStored() return self.bank or 500 end
+roster.enemies[2]={}
+M28Map.iMapSize=256
+brain.NemesisCloseFront=false
+""" + opening + """
+local function start()
+    brain.NemesisOpening=nil
+    brain.NemesisOpeningDone=nil
+    return NemesisOpeningStep(brain)
+end
+data.MexLoc[4]=31 test(start()==1,'fourth deposit outside core') data.MexLoc[4]=30
+data.HydroLoc[1]=90 test(start()==1,'local hydro has priority') data.HydroLoc[1]=91
+brain.NemesisCloseFront=true test(start()==1,'immediate rush')
+brain.NemesisCloseFront=nil test(start()==1,'no outnumbered opening')
+brain.NemesisCloseFront=false
+state.HasDangEnemy=true test(not start() and not brain.NemesisOpeningDone,'danger') state.HasDangEnemy=nil
+brain.Human=true test(not start() and not brain.NemesisOpeningDone,'delegated') brain.Human=nil
+brain.NemesisAI=false test(not start() and not brain.NemesisOpeningDone,'stock') brain.NemesisAI=true
+for _,faction in {1,2,4} do
+    brain.faction=faction
+    test(start()==1,'preserve other faction '..faction)
+end
+brain.faction=3
+
+test(start()==4,'third generator before expanding')
+power[3]=building(0.5)
+tick=tick+1
+local job,site=NemesisOpeningStep(brain)
+test(job==4 and site==power[3],'finish the pending generator')
+power[3]=building(1)
+tick=tick+1
+test(NemesisOpeningStep(brain)==1,'resume expansion')
+power[3]=nil brain.bank=100
+test(not start() and brain.NemesisOpeningDone,'release a stalled queue')
+brain.bank=500
+test(start()==4,'retry fresh plan')
+tick=tick+19
+test(not NemesisOpeningStep(brain) and brain.NemesisOpeningDone,'release a blocked generator')
+""")
+
     gun = engineer[engineer.index('    local function allowFirstGun('):engineer.index('    function NemesisOpeningStep(')]
     start=engineer.index('    ConsiderActionToAssign = function(action, tech, bp, extra, skipDemand, additive, priority,')
     dispatch=engineer[start:engineer.index('    local reclaimers =',start)]
@@ -764,6 +826,7 @@ tick=960 test(not permitted(),'normal policy restored')
 local refActionBuildEmergencyPD,refActionBuildAA,refActionBuildSecondPD=33,32,80
 local fallback=false
 local function EmergencyOnly() return fallback end
+local function Opening() end
 local function assign(action,tech,bp,extra,skipDemand)
     return {action=action, tech=tech, bp=bp, skip=skipDemand}
 end
@@ -778,6 +841,37 @@ test(first and first.action==33 and first.tech==1 and first.bp==10 and first.ski
 test(request(33,false,true).skip,'preserve explicit skip')
 test(not request(33,true,false),'naval zone')
 test(not request(32,false,false) and not request(80,false,false),'other defenses')
+
+-- The first gun must be requested by the planner in a threatened home zone.
+M28Map.subrefLZbCoreBase='ZCore' M28Map.subrefbDangerousEnemiesInThisLZ='HasDangEnemy'
+M28UnitInfo.refFactionCybran=3
+roster.enemies[2]={} M28Map.iMapSize=256
+brain.M28MapCanPathToEnemyWithLand=true
+brain.NemesisCloseFront=false
+zone.ZCore=true zone.HasDangEnemy=true
+tick=239 test(not request(33,false,false),'early economy protected')
+tick=240 test(request(33,false,false),'emergency at home')
+zone.ZCore=nil test(not request(33,false,false),'no forward fortification') zone.ZCore=true
+zone.HasDangEnemy=nil test(not request(33,false,false),'quiet base') zone.HasDangEnemy=true
+zone.Allies[2]={gun=true} test(not request(33,false,false),'gun already started') zone.Allies[2]=nil
+zone.SHmCr=true test(not request(33,false,false),'shared home') zone.SHmCr=nil
+data.PacAre=true test(not request(33,false,false),'pacifist area') data.PacAre=nil
+brain.NemesisCloseFront=true test(not request(33,false,false),'close rush') brain.NemesisCloseFront=false
+brain.faction=1 test(not request(33,false,false),'other faction') brain.faction=3
+brain.path=false brain.M28MapCanPathToEnemyWithLand=false
+test(not request(33,false,false),'no land route')
+brain.path=true brain.M28MapCanPathToEnemyWithLand=true
+for _,field in {'NemesisSeaUntil','NemesisFallback'} do
+    brain[field]=true test(not request(33,false,false),field) brain[field]=nil
+end
+for _,field in {'Human','M28Easy'} do
+    brain[field]=true test(request(33,false,false),'stock dispatch for '..field) brain[field]=nil
+end
+test(not request(33,true,false) and not request(80,false,false),'no naval or second gun')
+tick=599 test(request(33,false,false).skip==false,'planner retains demand')
+tick=600 test(not request(33,false,false),'outnumbered exception expires')
+zone.ZCore=nil zone.HasDangEnemy=nil
+roster.enemies[2]=nil brain.NemesisCloseFront=nil M28Map.iMapSize=1024 tick=420
 zone.Allies[1].gun=true
 test(not request(33,false,false),'existing gun preserves fallback')
 fallback=true
