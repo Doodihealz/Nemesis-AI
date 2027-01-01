@@ -953,6 +953,151 @@ test(DetermineWhatToBuild(brain,other)==id,'shared cooldown')
 tick=555 test(output()=='url0105','one more engineer')
 tick=900 test(output()==id,'resume scout queue')
 """)
+    team = (ai/'M28Team.lua').read_text()
+    start = team.index('    local function facingTeam(')
+    opening = team[start:team.index('\nend\n',start)]
+    start = factory.index('    local produce = GetBlueprintToBuildForLandFactory')
+    early = factory[start:factory.index('    local online = import(',start)]
+    check(layout+' outnumbered opening', """
+local subreftoFriendlyHumanAndAIBrains,subreftoEnemyBrains='M28TeamFriendlyBrains','M28TeamEnemyBrains'
+local tTeamData={roster}
+local refiTotalBuildCount='M28FacTotBC'
+local f={UnitId='land'}
+local native,waited,invocations=0,0,0
+local function GetBlueprintToBuildForLandFactory(b,u)
+    assert(b==brain and u==f)
+    native=native+1
+    return 'planned',true
+end
+local function GetBlueprintThatCanBuildOfCategory(b,c,u)
+    assert(b==brain and u==f)
+    return 'early bot'
+end
+local function EntityCategoryContains(c,id) return id=='land' end
+local function ConsiderSpecialStrategyAssignment(i) invocations=invocations+1 end
+local function WaitTicks(n) waited=n end
+local function IsAlly(a,b) return not brain.ffa and (a==2 and b>=3 or a==3 and b==4 and not brain.split) end
+M28UnitInfo.refCategoryMobileDFLand=5
+M28UnitInfo.refCategoryMobileBomb=1
+M28UnitInfo.IsUnitRestricted=function() return false end
+M28Overseer.refbFirstBomber='M28FirstB'
+M28Overseer.refbPrioritiseLand='M28PrioritiseLand'
+M28Overseer.refbPrioritiseLowTech='M28PrioritiseLowTech'
+categories.ENGINEER=1
+categories.ARTILLERY=1
+function brain:GetArmyIndex()return 1 end
+function brain:IsDefeated()return false end
+function brain:GetCurrentUnits(c) return c==M28UnitInfo.refCategoryEngineer and 3 or 0 end
+brain.M28MapCanPathToEnemyWithLand=true
+M28UnitInfo.refFactionAeon=2
+local faction,water=1,0
+function brain:GetFactionIndex() return faction end
+function brain:GetMapWaterRatio() return water end
+local function rival(i) return {GetArmyIndex=function() return i end} end
+tick=108
+""" + opening + """
+""" + early + """
+local function classify(n,span,depth,distance)
+    roster.enemies={}
+    for i=1,n do roster.enemies[i]=rival(i+1) end
+    roster.M28TeamFriendlyBrains=roster.friends
+    roster.M28TeamEnemyBrains=roster.enemies
+    brain.NemesisCloseFront,brain.NemesisExpansionQueue,brain.NemesisOpeningEscort=nil,nil,nil
+    brain.M28ODistToNearestEnemyBase=distance
+    M28Map.rMapPlayableArea={10,12,span+10,depth+12}
+    local before=invocations
+    waited=0
+    ConsiderSpecialStrategyAssignment(1)
+    test(before+1==invocations,'original strategy runs once')
+    test(not brain.M28PrioritiseLand and not brain.M28PrioritiseLowTech,'temporary priorities released')
+end
+local function standard(label)
+    local n=native
+    local id,upgrade=GetBlueprintToBuildForLandFactory(brain,f)
+    test(id=='planned' and upgrade and native==n+1,label)
+end
+for _,n in {3,4} do
+    f[refiTotalBuildCount]=n
+    classify(1,512,512,300)
+    standard('duel')
+    for _,rivals in {2,3} do
+        classify(rivals,512,512,320)
+        test(brain.NemesisExpansionQueue and waited==1500,'room for expansion')
+        if rivals==3 and n==3 then
+            test(GetBlueprintToBuildForLandFactory(brain,f)=='early bot','one 1v3 escort')
+        else
+            standard('native engineer, scout or combat orders')
+        end
+        local boundary=rivals==3 and 300 or 180
+        classify(rivals,512,512,boundary)
+        test(brain.NemesisExpansionQueue,'distance threshold')
+        classify(rivals,512,512,boundary-1)
+        test(not brain.NemesisExpansionQueue,'insufficient approach distance')
+        if rivals==3 then
+            test(GetBlueprintToBuildForLandFactory(brain,f)=='early bot','overlapping rushes keep both escorts')
+        end
+        classify(rivals,512,512,160)
+        test(not brain.NemesisExpansionQueue and waited==1500,'close start')
+        standard('existing close-front response')
+        classify(rivals,1024,1024,179)
+        test(not brain.NemesisExpansionQueue and waited==0,'large map with close spawns')
+        test(GetBlueprintToBuildForLandFactory(brain,f)=='early bot','close spawn keeps screen')
+        classify(rivals,1024,1024,nil)
+        test(not brain.NemesisExpansionQueue,'unknown distance')
+        classify(rivals,1024,1024,600)
+        test(brain.NemesisExpansionQueue and waited==0,'distant spawns')
+        if rivals==3 and n==3 then
+            test(GetBlueprintToBuildForLandFactory(brain,f)=='early bot','one 1v3 escort')
+        else
+            standard('open front')
+        end
+        classify(rivals,256,256,210)
+        test(not brain.NemesisExpansionQueue and waited==1500,'tight front')
+        test(GetBlueprintToBuildForLandFactory(brain,f)=='early bot','early screen retained')
+    end
+    faction,water=2,0.60
+    classify(3,1024,1024,450)
+    test(not brain.NemesisExpansionQueue and GetBlueprintToBuildForLandFactory(brain,f)=='early bot','Aeon coastal 1v3')
+    classify(2,1024,1024,450)
+    standard('Aeon coastal 1v2')
+    water=0.50
+    classify(3,1024,1024,450)
+    test(brain.NemesisExpansionQueue,'Aeon land threshold')
+    faction,water=3,0.60
+    classify(3,1024,1024,450)
+    test(brain.NemesisExpansionQueue,'other coastal factions')
+    faction,water=1,0
+    classify(2,256,512,300)
+    test(not brain.NemesisExpansionQueue and waited==1500,'narrow strip')
+    classify(4,512,512,300)
+    test(not brain.NemesisExpansionQueue,'larger fight')
+    brain.ffa=true
+    classify(2,512,512,300)
+    test(not brain.NemesisExpansionQueue,'separate teams')
+    brain.ffa=nil
+    brain.split=true
+    classify(3,512,512,300)
+    test(not brain.NemesisExpansionQueue,'third opponent has a different team')
+    brain.split=nil
+    for _,field in {'Human','M28Easy'} do
+        brain[field]=true
+        classify(2,512,512,300)
+        test(not brain.NemesisExpansionQueue,field)
+        standard('human or easy')
+        brain[field]=nil
+    end
+    roster.friends[3]={Human=true}
+    classify(2,512,512,300)
+    test(not brain.NemesisExpansionQueue,'sparse teammate')
+    standard('mixed team')
+    roster.friends[3]=nil
+    brain.NemesisAI=false
+    classify(2,512,512,300)
+    test(not brain.NemesisExpansionQueue,'other AI')
+    standard('other AI')
+    brain.NemesisAI=true
+end
+""")
     start = factory.index('    local function duelOpeningScreen(')
     screen = factory[start:factory.index('    GetBlueprintToBuildForLandFactory = function(',start)]
     wrapper = factory[start+len(screen):factory.index('    -- Use the first air line',start)]

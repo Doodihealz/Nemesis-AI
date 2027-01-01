@@ -15,6 +15,26 @@ do
 end
 
 do
+    -- Check the full roster once. A free-for-all or a shared army needs
+    -- its usual opening even when two opposing starts are nearby.
+    local function facingTeam(players, enemies)
+        for index in players do
+            if index ~= 1 then return false end
+        end
+        local first = enemies[1]
+        if not first or not enemies[2] or enemies[3] == enemies[2] then return false end
+        local army = first:GetArmyIndex()
+        for index, enemy in enemies do
+            if index ~= 1 then
+                if index ~= 2 and index ~= 3 then return false end
+                local other = enemy:GetArmyIndex()
+                if army == other or not IsAlly(army, other) then return false end
+                if index == 3 and not IsAlly(enemies[2]:GetArmyIndex(), other) then return false end
+            end
+        end
+        return true
+    end
+
     -- This is the existing start-of-game strategy thread. On a reachable
     -- land front a lone adaptive player cannot trade its only factory for
     -- one early bomber. Keep explicit Air, Navy and other styles intact.
@@ -35,7 +55,23 @@ do
         local width = area and area[3] - area[1] or ScenarioInfo.size[1]
         local depth = area and area[4] - area[2] or ScenarioInfo.size[2]
         local compact = width > 0 and depth > 0 and math.max(width, depth) <= 512
-        brain.NemesisCloseFront = compact and (brain[M28Overseer.refiDistanceToNearestEnemyBase] or 9999) < 180
+        local nearest = brain[M28Overseer.refiDistanceToNearestEnemyBase]
+        brain.NemesisCloseFront = compact and (nearest or 9999) < 180
+        -- Check distance independently of map size. On open fronts
+        -- builders can reach more deposits before the first attack.
+        local enemies = data[subreftoEnemyBrains]
+        -- With a third opponent, keep both escorts unless the nearest
+        -- enemy also has a long approach. Unknown distances keep the screen.
+        local clearance = enemies[3] and 300 or 180
+        local room = math.min(width, depth) > 256 and (nearest or 0) >= clearance
+        brain.NemesisExpansionQueue = room and not brain.M28Easy and facingTeam(players, enemies)
+        -- Aeon lost outer mex after dropping the second escort on
+        -- water-dominated 1v3 fronts. Preserve the existing queue there.
+        if brain.NemesisExpansionQueue and enemies[3] and brain:GetFactionIndex() == M28UnitInfo.refFactionAeon
+            and brain:GetMapWaterRatio() > 0.5 then
+            brain.NemesisExpansionQueue = false
+        end
+        brain.NemesisOpeningEscort = brain.NemesisExpansionQueue and enemies[3] and 3
         if not compact then return end
         brain[M28Overseer.refbFirstBomber] = false
         local land, rush = M28Overseer.refbPrioritiseLand, M28Overseer.refbPrioritiseLowTech

@@ -10,9 +10,10 @@ do
     GetBlueprintToBuildForLandFactory = function(brain, factory)
         local n = factory[refiTotalBuildCount]
         if (n == 3 or n == 4) and brain.NemesisAI and brain.NemesisPersonality == 'nemesisai'
-            and not brain.NemesisCloseFront and GetGameTimeSeconds() < 135 and brain[M28Map.refbCanPathToEnemyBaseWithLand]
-            -- A long trip from a second opponent also leaves room for normal
-            -- engineer, scout and escort demand to determine the next unit.
+            -- On an open 1v2 front the normal planner owns both slots.
+            -- Against three rivals retain one guaranteed early escort.
+            and not brain.NemesisCloseFront and (not brain.NemesisExpansionQueue or n == brain.NemesisOpeningEscort)
+            and GetGameTimeSeconds() < 135 and brain[M28Map.refbCanPathToEnemyBaseWithLand]
             and not LandDuel(brain,M28Team,M28Map,M28Overseer,true)
             and brain:GetCurrentUnits(M28UnitInfo.refCategoryEngineer) >= 3 and brain:GetCurrentUnits(line) < 2
             and EntityCategoryContains(categories.TECH1, factory.UnitId)
