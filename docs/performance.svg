@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 500" width="1040" height="500" role="img" aria-labelledby="title desc">
+<title id="title">Combat efficiency at 10 minutes</title>
+<desc id="desc">Enemy mass destroyed per 100 mass lost. Nemesis v447 scored 170.8 versus 112.3 for Original v207 (+52.1%). Nemesis v447 scored 94.5 versus 76.3 for M28 Adaptive (+23.9%). Nemesis v447 scored 103.8 versus 68.9 for M28 AIx Rush (+50.6%).</desc>
+<rect width="1040" height="500" rx="20" fill="#0e1826"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="36" y="52" fill="#eff6ff" font-size="32" font-weight="700" text-anchor="start" letter-spacing="0">Combat efficiency at 10 minutes</text>
+<text x="36" y="86" fill="#b1c3d9" font-size="21" font-weight="400" text-anchor="start" letter-spacing="0">Enemy mass destroyed per 100 mass lost</text>
+<rect x="790" y="33" width="24.00" height="14" rx="3" fill="#53e5cf"/>
+<text x="826" y="46" fill="#eff6ff" font-size="20" font-weight="600" text-anchor="start" letter-spacing="0">Nemesis v447</text>
+<rect x="790" y="66" width="24.00" height="14" rx="3" fill="#99add3"/>
+<text x="826" y="79" fill="#eff6ff" font-size="20" font-weight="600" text-anchor="start" letter-spacing="0">Comparison AI</text>
+<line x1="36" y1="112" x2="1004" y2="112" stroke="#273950" stroke-width="1"/>
+<line x1="268" y1="163" x2="268" y2="472" stroke="#273950" stroke-width="1.5"/>
+<text x="268" y="147" fill="#b1c3d9" font-size="17" font-weight="500" text-anchor="middle" letter-spacing="0">0</text>
+<line x1="408" y1="163" x2="408" y2="472" stroke="#273950" stroke-width="1.5"/>
+<text x="408" y="147" fill="#b1c3d9" font-size="17" font-weight="500" text-anchor="middle" letter-spacing="0">50</text>
+<line x1="548" y1="163" x2="548" y2="472" stroke="#46647e" stroke-width="1.5"/>
+<text x="548" y="147" fill="#b1c3d9" font-size="17" font-weight="500" text-anchor="middle" letter-spacing="0">100</text>
+<line x1="688" y1="163" x2="688" y2="472" stroke="#273950" stroke-width="1.5"/>
+<text x="688" y="147" fill="#b1c3d9" font-size="17" font-weight="500" text-anchor="middle" letter-spacing="0">150</text>
+<line x1="828" y1="163" x2="828" y2="472" stroke="#273950" stroke-width="1.5"/>
+<text x="828" y="147" fill="#b1c3d9" font-size="17" font-weight="500" text-anchor="middle" letter-spacing="0">200</text>
+<text x="36" y="147" fill="#b1c3d9" font-size="15" font-weight="700" text-anchor="start" letter-spacing="1.8">COMPARISON</text>
+<text x="1004" y="147" fill="#b1c3d9" font-size="15" font-weight="700" text-anchor="end" letter-spacing="1.7">DIFFERENCE</text>
+<text x="36" y="206" fill="#eff6ff" font-size="24" font-weight="700" text-anchor="start" letter-spacing="0">Original v207</text>
+<text x="36" y="235" fill="#b1c3d9" font-size="18" font-weight="400" text-anchor="start" letter-spacing="0">15 matched starts</text>
+<rect x="268" y="180" width="478.29" height="22" rx="4" fill="#53e5cf"/>
+<text x="758.29" y="198" fill="#eff6ff" font-size="21" font-weight="700" text-anchor="start" letter-spacing="0">170.8</text>
+<rect x="268" y="216" width="314.49" height="22" rx="4" fill="#99add3"/>
+<text x="594.49" y="234" fill="#eff6ff" font-size="21" font-weight="700" text-anchor="start" letter-spacing="0">112.3</text>
+<text x="1004" y="219" fill="#53e5cf" font-size="32" font-weight="700" text-anchor="end" letter-spacing="0">+52.1%</text>
+<line x1="36" y1="263" x2="1004" y2="263" stroke="#273950" stroke-width="1"/>
+<text x="36" y="314" fill="#eff6ff" font-size="24" font-weight="700" text-anchor="start" letter-spacing="0">M28 Adaptive</text>
+<text x="36" y="343" fill="#b1c3d9" font-size="18" font-weight="400" text-anchor="start" letter-spacing="0">94 1v1 games</text>
+<rect x="268" y="288" width="264.73" height="22" rx="4" fill="#53e5cf"/>
+<text x="544.73" y="306" fill="#eff6ff" font-size="21" font-weight="700" text-anchor="start" letter-spacing="0">94.5</text>
+<rect x="268" y="324" width="213.71" height="22" rx="4" fill="#99add3"/>
+<text x="493.71" y="342" fill="#eff6ff" font-size="21" font-weight="700" text-anchor="start" letter-spacing="0">76.3</text>
+<text x="1004" y="327" fill="#53e5cf" font-size="32" font-weight="700" text-anchor="end" letter-spacing="0">+23.9%</text>
+<line x1="36" y1="371" x2="1004" y2="371" stroke="#273950" stroke-width="1"/>
+<text x="36" y="422" fill="#eff6ff" font-size="24" font-weight="700" text-anchor="start" letter-spacing="0">M28 AIx Rush</text>
+<text x="36" y="451" fill="#b1c3d9" font-size="18" font-weight="400" text-anchor="start" letter-spacing="0">46 1v1 games</text>
+<rect x="268" y="396" width="290.63" height="22" rx="4" fill="#53e5cf"/>
+<text x="570.63" y="414" fill="#eff6ff" font-size="21" font-weight="700" text-anchor="start" letter-spacing="0">103.8</text>
+<rect x="268" y="432" width="192.99" height="22" rx="4" fill="#99add3"/>
+<text x="472.99" y="450" fill="#eff6ff" font-size="21" font-weight="700" text-anchor="start" letter-spacing="0">68.9</text>
+<text x="1004" y="435" fill="#53e5cf" font-size="32" font-weight="700" text-anchor="end" letter-spacing="0">+50.6%</text>
+</g>
+</svg>

@@ -1,7 +1,11 @@
-# Publish only source, build tooling and tests.
+# Publish only source, build tooling, tests and documentation.
 /*
 !/.gitignore
 !/README.md
+!/docs/
+/docs/*
+!/docs/performance.md
+!/docs/performance.svg
 !/assemble.py
 !/audit.py
 !/test_build.py

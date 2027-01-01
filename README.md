@@ -2,6 +2,27 @@
 
 A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. Nemesis uses standard income, build speed and vision. It manages expansion, raids, combined arms and siege warfare. It can play on its own or alongside the FA Remastered M28 variant.
 
+[Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
+
+## Performance
+
+**Nemesis v447** destroyed more enemy mass per unit of mass lost than the original v207 and both FA Remastered M28AI v326 opponents in these tests. Each row uses a separate sample. The ten-minute cutoff measures opening performance and cannot establish a win rate.
+
+![Ten-minute combat efficiency of Nemesis v447. +52.1% vs Original v207, +23.9% vs M28 Adaptive, +50.6% vs M28 AIx Rush.](docs/performance.svg)
+
+| v447 at ten minutes | vs v207 | vs M28 Adaptive | vs M28 AIx Rush |
+|:---|---:|---:|---:|
+| Enemy mass destroyed per mass lost | +52.1% | +23.9% | +50.6% |
+| Enemy mass destroyed | −1.6% | +11.8% | +25.3% |
+| Own mass lost ↓ | −35.3% | −9.7% | −16.8% |
+| Completed mass extractors | +31.5% | −3.8% | +1.3% |
+| Mass produced | +6.8% | −3.5% | −2.2% |
+| Mass reclaimed | +3.4% | −9.2% | −13.4% |
+
+The gain over v207 came from losing **35.3% less mass** while destroying 1.6% less. Against M28, Nemesis destroyed more and lost less on average. Both M28 opponents reclaimed more mass, and Rush traded better on Painted Desert.
+
+[See the totals, results by map and faction, and test settings](docs/performance.md)
+
 ## Install
 
 1. [Download Nemesis-AI.zip](https://github.com/Doodihealz/Nemesis-AI/releases/latest/download/Nemesis-AI.zip) from the [latest release](https://github.com/Doodihealz/Nemesis-AI/releases/latest).
