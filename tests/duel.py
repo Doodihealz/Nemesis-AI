@@ -1890,7 +1890,7 @@ M28Map.GetLandOrWaterZoneData=function()return {},{} end
 M28UnitInfo.refCategoryMex=7
 M28UnitInfo.IsUnitValid=function(u)return u and not u.Dead end
 M28UnitInfo.IsUnitRestricted=function()return false end
-function brain:CheckBlockingTerrain(a,b,arc)assert(arc=='none')return self.ridge end
+function brain:CheckBlockingTerrain(a,b,arc)assert(arc=='none')return self.ridge or a[1]==self.blockedObserver end
 function brain:GetCurrentUnits(cat)return self.reserve and 5 or 1 end
 local NavUtils={PathTo=function(layer,start,finish)
     if brain.routeBlocked then return nil end
@@ -1904,6 +1904,7 @@ function brain:GetUnitsAroundPoint(cat,p,r,side)
         if self.reserve and r>120 then return self.reserve end
         if self.reserve and r==38 then return self.neighbors or self.reserve end
         if self.reserve and r==112 and self.near then return {self.near} end
+        if self.second then return {tank,self.second} end
         return self.remote and {} or {tank}
     end
     if cat==7 then return self.rebuilt and {self} or {} end
@@ -2165,6 +2166,108 @@ tick=630
 lostAt(1,true) run(634)
 test(not brain.NemesisMexDetail,'no trip that misses the response window')
 
+-- A repelled raid can leave an empty extractor pad. No confirmed
+-- takeover is required when the same defender stays in vision range.
+tick=500
+brain.remote=false
+brain.reserve=nil
+brain.near=nil
+brain.NemesisLostMexCheck=nil
+brain.occupied=false
+brain.identified=false
+tank.x=18
+builder.x=38
+builder.job=nil
+builder.M28OrdersLastOrders=nil
+local before=commands
+lostAt(1,true)
+run(504) run(506)
+test(commands==before,'do not build on a brief sighting')
+tank.x=65 run(508) tank.x=18 run(510) run(512)
+test(commands==before,'interrupted sight must restart the wait')
+brain.ridge=true run(514)
+test(commands==before,'a ridge blocks the handoff')
+brain.ridge=false brain.danger=10 run(516)
+test(commands==before,'no advance into a dangerous pad')
+brain.danger=nil run(518)
+test(commands==before,'require renewed safe cover')
+run(520)
+test(commands==before+1 and builder.job==5,'claim an empty pad after the patrol secures it')
+run(522) run(524)
+test(commands==before+1,'do not duplicate a rebuild in progress')
+brain.rebuilt=true run(526) brain.rebuilt=false
+builder.job=nil builder.M28OrdersLastOrders=nil
+lostAt(1,true)
+run(530) run(535) run(537)
+test(commands==before+1,'a gap between reviews resets the watch')
+lostAt(1,true)
+brain.occupied=true run(541)
+test(commands==before+1,'occupied ground cannot be treated as vacant')
+run(543) run(545)
+test(commands==before+1,'the site is still occupied')
+brain.occupied=false builder.state='Reclaiming' run(547)
+test(commands==before+1,'do not pull engineers off active reclaim')
+builder.state=nil builder.x=105 run(549)
+test(commands==before+1,'avoid distant commitments without an assigned escort')
+builder.x=70 run(551)
+test(commands==before+1,'one defender cannot cover the longer trip')
+local extra={}
+for k,v in tank do extra[k]=v end
+brain.second=extra
+extra.x=27 run(553)
+test(commands==before+1,'second defender must be within sight')
+extra.x=19 extra.state='Attached' run(555)
+test(commands==before+1,'attached unit does not add cover')
+extra.state=nil brain.blockedObserver=19 run(557)
+test(commands==before+1,'second defender behind terrain does not extend the radius')
+brain.blockedObserver=nil
+extra.GetHealth=function()return 59 end
+run(559)
+test(commands==before+1,'a damaged defender does not extend the radius')
+extra.GetHealth=tank.GetHealth
+run(561)
+test(commands==before+2 and builder.job==5,'two healthy defenders enable the longer response')
+brain.rebuilt=true run(563) brain.rebuilt=false
+builder.job=nil builder.M28OrdersLastOrders=nil
+lostAt(1,true)
+run(567)
+local _,watch=next(brain.NemesisLostMex)
+test(watch.spotter==extra,'keep the patrol observer selection order')
+run(569) brain.identified=true run(571)
+test(commands==before+2,'enemy occupation supersedes patrol clearance')
+brain.identified=false run(573) run(575)
+test(commands==before+2,'existing post-occupation safety radius retained')
+builder.x=35 run(577)
+test(commands==before+3,'short rebuild remains available after occupation')
+brain.rebuilt=true run(579) brain.rebuilt=false
+builder.job=nil builder.M28OrdersLastOrders=nil
+lostAt(1,true)
+run(583) run(585)
+extra.Dead=true run(587)
+test(commands==before+3,'a replacement defender must start its own watch')
+extra.Dead=nil run(589) run(591)
+test(commands==before+4,'returning support does not interrupt a healthy observer')
+brain.rebuilt=true run(593) brain.rebuilt=false
+builder.job=nil builder.M28OrdersLastOrders=nil
+builder.state='Reclaiming'
+lostAt(1,true)
+for t=597,619,2 do run(t) end
+builder.state=nil run(621) run(623)
+test(commands==before+4,'aging empty pad leaves expansion orders alone')
+brain.identified=true run(625)
+brain.identified=false run(627) run(629)
+test(commands==before+5,'a delayed enemy takeover still gets the usual response')
+brain.rebuilt=true run(631) brain.rebuilt=false
+builder.job=nil builder.M28OrdersLastOrders=nil
+lostAt(1,true)
+run(635) run(637) run(639)
+test(commands==before+6,'freshly lost pad permits a new attempt')
+builder.job=nil builder.M28OrdersLastOrders=nil
+run(665) run(667) run(669)
+test(commands==before+6,'a diverted order cannot reopen the early response window')
+brain.identified=true run(671)
+brain.identified=false run(673) run(675)
+test(commands==before+7,'a real takeover supersedes a diverted early order')
 
 """)
     engineer = (ai/'M28Engineer.lua').read_text()

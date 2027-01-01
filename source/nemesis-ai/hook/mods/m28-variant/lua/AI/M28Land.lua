@@ -1180,7 +1180,7 @@ do
             or job == E.refActionReclaimArea or job == E.refActionAssistLandFactory
     end
 
-    local function rebuild(brain, site, now)
+    local function rebuild(brain, site, now, secured)
         local E, p, id = M28Engineer, site.p, site.id
         local pl, zone = M28Map.GetPlateauAndLandZoneReferenceFromPosition(p)
         if not pl or pl <= 0 or not zone or zone <= 0 then return end
@@ -1190,7 +1190,7 @@ do
             or E.NemesisMexUnsafe(brain, p) or M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex())
             or not brain:CanBuildStructureAt(id, p) then return end
         local distance = M28Utilities.GetDistanceBetweenPositions
-        local worker, best = nil, site.covered and (site.rally and 118 or 72) or 46
+        local worker, best = nil, (site.covered or secured) and (site.rally and 118 or 72) or 46
         for _, u in brain:GetUnitsAroundPoint(categories.TECH1 * M28UnitInfo.refCategoryEngineer, p, best, 'Ally') do
             if freeBuilder(u, brain, now) and u:CanBuild(id) then
                 local start = u:GetPosition()
@@ -1526,20 +1526,39 @@ do
                         site.builder = nil
                         site.request, site.key, brain.NemesisMexRequest = true, key, true
                     end
-                elseif site.contested and not (site.builder and restoring(brain, site)) then
+                -- Let a patrol exploit a fresh opening during one reserve
+                -- cooldown. Leave older empty sites to normal expansion.
+                elseif (site.contested or (not site.builder and now <= site.retry + 22))
+                    and not (site.builder and restoring(brain, site)) then
                     -- A normal push can also provide cover. Require the same
                     -- healthy observer at the cleared marker on two reviews.
-                    local spotter
+                    local spotter, support
                     for _, u in brain:GetUnitsAroundPoint(screen, p, 26, 'Ally') do
                         if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain and u:GetFractionComplete() == 1
                             and not u.NemesisRecovery and not u:IsUnitState('Attached') and u:GetHealth() >= u:GetMaxHealth() * 0.6
                             and M28Utilities.GetDistanceBetweenPositions(u:GetPosition(), p) <= ((u:GetBlueprint().Intel or {}).VisionRadius or 0) then
-                            spotter = u
-                            if site.spotter == u then break end
+                            -- Preserve the patrol's existing observer choice.
+                            -- Count a second defender for longer trips only.
+                            if spotter and spotter == site.spotter then
+                                support = u
+                                break
+                            end
+                            support, spotter = spotter, u
+                            if u == site.spotter and (site.contested or support) then break end
                         end
                     end
+                    -- Secure an empty pad before the enemy can claim it. A
+                    -- confirmed takeover still uses its original response.
                     if spotter and site.spotter == spotter and now - site.observed <= 3 and not exposed(brain, p) then
-                        rebuild(brain, site, now)
+                        if site.contested then
+                            rebuild(brain, site, now)
+                        elseif now - (site.steady or now) >= 4
+                            and not brain:CheckBlockingTerrain(spotter:GetPosition(), p, 'none') then
+                            local secured = support and not brain:CheckBlockingTerrain(support:GetPosition(), p, 'none')
+                            rebuild(brain, site, now, secured)
+                        end
+                    else
+                        site.steady = now
                     end
                     site.spotter, site.observed = spotter, now
                 end
