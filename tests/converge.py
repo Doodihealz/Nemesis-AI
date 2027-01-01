@@ -147,6 +147,7 @@ local function screenMex(state,team,units,t)
     test(units[1]==c and not units[2],'extractor guard cannot borrow the assigned commander hunters')
     return units
 end
+local regroup=function(state,team,units) test(units[1]==c and not units[2],'regroup cannot divert assigned shooters') return units end
 local FormColumn=function(state,team,plateau,zone,units)return units end
 local SplitWing=function(data,state,team,plateau,zone,units)return units end
 local NemesisManageCombatUnitsInLandZone=function(data,state,team,plateau,zone,units)return units end

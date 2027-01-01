@@ -1131,7 +1131,7 @@ do
         if units[1] then return retreat(data,state,team,plateau,zone,units) end
     end
 
-    local visibleMex = import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua').Visible
+    local seenContact = import('/mods/nemesis-ai/lua/AI/NemesisIntel.lua').Visible
 
     -- Recover recently lost extractors behind the existing front.
     local function exposed(brain, p)
@@ -1501,7 +1501,7 @@ do
         elseif not urgent(state) and (not state[M28Map.subrefLZbCoreBase] or units[4]) then
             local best, chosen = localRange
             for _, site in brain.NemesisLostMex do
-                if site.request and visibleMex(brain, site.target) then
+                if site.request and seenContact(brain, site.target) then
                     for i, u in units do
                         if spareTank(brain, u, now) then
                             local d = M28Utilities.GetDistanceBetweenPositions(u:GetPosition(), site.p)
@@ -1531,7 +1531,7 @@ do
         local p, start = site.p, site.builder:GetPosition()
         if exposed(brain, start) or exposed(brain, p) or M28Engineer.NemesisMexUnsafe(brain, p) then return false end
         for _, enemy in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex, p, 1, 'Enemy') do
-            if visibleMex(brain, enemy) then return false end
+            if seenContact(brain, enemy) then return false end
         end
         if now < site.patrolCheck then return true end
         site.patrolCheck = now + 6
@@ -1572,7 +1572,7 @@ do
             elseif site.escort or now >= site.retry then
                 site.target = nil
                 for _, enemy in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex, p, 1, 'Enemy') do
-                    if visibleMex(brain, enemy) then
+                    if seenContact(brain, enemy) then
                         site.contested, site.target = true, enemy
                         break
                     end
@@ -2188,6 +2188,117 @@ do
         return false
     end
 
+    -- A reinforcement arriving ahead of its column can trade shots
+    -- while giving ground. Leave escorts and committed attacks alone.
+    local supportRadius = 90
+    local enemyScreen = screen + categories.COMMAND + categories.DEFENSE * categories.DIRECTFIRE
+    local function giveGround(brain, u, now)
+        if not M28UnitInfo.IsUnitValid(u) or u:GetAIBrain() ~= brain or not EntityCategoryContains(screen * categories.TECH1, u.UnitId)
+            or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+            or u[M28UnitInfo.refbSpecialMicroActive] or u[refoAssignedUnitToGuard] or u[refiRaidingTargetZone]
+            or u.NemesisRecovery or u.NemesisBattery or now < (u.NemesisWingUntil or 0)
+            or u:IsUnitState('Attached') or u:GetFractionComplete() < 1 then return end
+        local q = u[M28Orders.reftiLastOrders]
+        local first = q and q[1]
+        if first then
+            local kind = first[M28Orders.subrefiOrderType]
+            if q[2] or (kind ~= M28Orders.refiOrderIssueMove and kind ~= M28Orders.refiOrderIssueAggressiveMove)
+                or (first.iM28AdvanceUntil or 0) > now then return end
+            if now < (first.NemesisBreakUntil or 0) then return true end
+        end
+        if now < (u.NemesisContactCheck or 0) then return end
+        u.NemesisContactCheck = now + 2
+        local p = u:GetPosition()
+        local dist = M28Utilities.GetDistanceBetweenPositions
+        local nearest, range, danger = nil, 34, 0
+        for _, v in brain:GetUnitsAroundPoint(enemyScreen, p, 34, 'Enemy') do
+            if seenContact(brain, v) and not v:IsUnitState('Attached') and v:GetFractionComplete() >= 1 then
+                local d = dist(p, v:GetPosition())
+                if d <= (v[M28UnitInfo.refiDFRange] or 20) + 6 then
+                    -- Leave a siege or commander fight to its own controller.
+                    if EntityCategoryContains(categories.COMMAND + categories.STRUCTURE, v.UnitId) then return end
+                    danger = danger + 1
+                    if d < range then nearest, range = v:GetPosition(), d end
+                end
+            end
+        end
+        if not nearest or danger < 2 or brain:GetUnitsAroundPoint(categories.COMMAND, p, 36, 'Ally')[1] then return end
+        local partner
+        for _, ally in brain:GetUnitsAroundPoint(screen, p, 28, 'Ally') do
+            if M28UnitInfo.IsUnitValid(ally) and not ally:IsUnitState('Attached') then
+                if ally ~= u then partner = true end
+                danger = danger - 1
+                if danger <= 0 then return end
+            end
+        end
+        -- A damaged tank can fall back with its partner. Leave isolated
+        -- emergencies to normal micro once the tank drops below half health.
+        if not partner and u:GetHealth() < u:GetMaxHealth() * 0.5 then return end
+        -- Protect the full support radius around a live recovery.
+        -- A patrol can provide cover without being the designated escort.
+        if brain.NemesisLostMex then
+            for _, site in brain.NemesisLostMex do
+                if now < site.expires and dist(p, site.p) <= supportRadius then return end
+            end
+        end
+        local dest = M28Utilities.MoveInDirection(p, M28Utilities.GetAngleFromAToB(nearest, p), 14, true, true, false)
+        if not dest or dist(dest, nearest) < range + 9 or not M28Conditions.IsLocationInPlayableArea(dest)
+            or M28Conditions.IsTargetNearActiveNukeTarget(dest, brain.M28Team, 65) then return end
+        -- Require a friendly line to fall back toward. Do not leave nearby builders.
+        if brain:GetUnitsAroundPoint(categories.MOBILE * categories.ENGINEER, p, 28, 'Ally')[1] then return end
+        local joins
+        for _, ally in brain:GetUnitsAroundPoint(screen, p, supportRadius, 'Ally') do
+            if ally ~= u and M28UnitInfo.IsUnitValid(ally) and not ally:IsUnitState('Attached') then
+                local q = ally:GetPosition()
+                local d = dist(p, q)
+                if d > 28 and dist(dest, q) < d - 5 then joins = true break end
+            end
+        end
+        if not joins or not u:CanPathTo(dest) then return end
+        -- Do not back away from one group into another line of fire.
+        for _, v in brain:GetUnitsAroundPoint(enemyScreen, dest, 34, 'Enemy') do
+            if seenContact(brain, v) and not v:IsUnitState('Attached') and v:GetFractionComplete() >= 1 then
+                local point = v:GetPosition()
+                local d = dist(dest, point)
+                if d < dist(p, point) and d <= (v[M28UnitInfo.refiDFRange] or 20) + 6 then return end
+            end
+        end
+        M28Orders.UpdateRecordedOrders(u)
+        q = u[M28Orders.reftiLastOrders]
+        if (q and q[1]) ~= first or (q and q[2]) or (not first and not u:IsIdleState()) then return end
+        M28Orders.IssueTrackedMove(u, dest, 2, not first, 'NemBreakContact', false)
+        q = u[M28Orders.reftiLastOrders]
+        local order = q and q[1]
+        if order and order ~= first and not q[2] and order[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueMove
+            and order[M28Orders.subreftOrderPosition] and dist(order[M28Orders.subreftOrderPosition], dest) < 1 then
+            order.NemesisBreakUntil = now + 4
+            u.NemesisContactCheck = now + 10
+            return true
+        end
+    end
+
+    local function regroup(state, team, units, now)
+        local brain = units[1]:GetAIBrain()
+        -- Leave the larger midgame formations to normal zone control.
+        if now > 300 or state[M28Map.subrefLZbCoreBase] or not brain.NemesisOutnumbered
+            or brain.NemesisFallback or brain.NemesisSeaUntil or brain.Human
+            or not state[M28Map.subrefbEnemiesInThisOrAdjacentLZ]
+            or LandOwner(team, M28Team, M28Map, M28Overseer) ~= brain then return units end
+        -- Keep wider fronts on the existing reinforcement policy.
+        local enemies = M28Team.tTeamData[team][M28Team.subreftoEnemyBrains]
+        if not enemies or not enemies[2] or enemies[3] then return units end
+        local rest
+        for i, u in units do
+            if giveGround(brain, u, now) then
+                if not rest then
+                    rest = {}
+                    for j = 1, i - 1 do rest[j] = units[j] end
+                end
+            elseif rest then table.insert(rest, u) end
+        end
+        return rest or units
+    end
+
     local control = ManageCombatUnitsInLandZone or NemesisManageCombatUnitsInLandZone
     ManageCombatUnitsInLandZone = function(data, state, team, plateau, zone, units, direct, indirect, support, unavailable, hover, adjacent)
         local original = units
@@ -2221,6 +2332,8 @@ do
             SpotForHoplites(state, team, plateau, zone, units, now)
         end
         units = screenMex(state, team, units, now)
+        if not units[1] then return end
+        units = regroup(state, team, units, now)
         if not units[1] then return end
         units = FormColumn(state, team, plateau, zone, units)
         if not units[1] then return end

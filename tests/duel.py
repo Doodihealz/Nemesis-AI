@@ -1853,6 +1853,134 @@ for layout in ('lua/AI', 'hook/mods/m28-variant/lua/AI'):
     start = building.index('    local lost = OnMexDeath')
     event = building[start:building.index('\nend\n', start)]
     land = (ai/'M28Land.lua').read_text()
+    start = land.index('    local supportRadius =')
+    tactics = land[start:land.index('    local control = ManageCombatUnitsInLandZone',start)]
+    check(layout+' outnumbered reinforcements', """
+brain.NemesisOutnumbered=true
+roster.enemies[2]={}
+roster.M28TeamEnemyBrains=roster.enemies
+local screen=9
+categories.COMMAND=20 categories.DEFENSE=5 categories.DIRECTFIRE=8 categories.MOBILE=1 categories.ENGINEER=2
+local function EntityCategoryContains(cat,id)
+    return (cat==screen and id=='tank') or (cat==30 and id=='strong')
+end
+local refoAssignedUnitToGuard,refiRaidingTargetZone='M28LAMAAToG','M28LRdTr'
+local M28Orders={bDontConsiderCombinedArmy=true,reftiLastOrders='M28OrdersLastOrders',refiOrderIssueMove=1,
+    refiOrderIssueAggressiveMove=4,subrefiOrderType=1,subreftOrderPosition=2}
+local M28Utilities={
+    GetDistanceBetweenPositions=function(p,q)return math.abs(p[1]-q[1])end,
+    GetAngleFromAToB=function(a,b)return a[1]>b[1] and -1 or 1 end,
+    MoveInDirection=function(p,angle,d)return {p[1]+angle*d,0,20} end}
+M28UnitInfo.refiDFRange='M28UDFR'
+M28UnitInfo.IsUnitValid=function(u)return u and not u.Dead end
+M28Map.subrefLZbCoreBase='ZCore'
+M28Map.subrefbEnemiesInThisOrAdjacentLZ='NearbyEnemies'
+M28Conditions.IsTargetNearActiveNukeTarget=function()return brain.nuke end
+M28Conditions.IsLocationInPlayableArea=function()return not brain.edge end
+local function seenContact(brain,u)return not u.hidden end
+local function unit(x)
+    local u={UnitId='tank',x=x,M28UDFR=18}
+    function u:GetHealth()return self.hp or 50 end
+    function u:GetMaxHealth()return 100 end
+    function u:GetPosition()assert(not self.hidden)return {self.x,0,20}end
+    function u:GetAIBrain()return self.owner or brain end
+    function u:IsUnitState(key)return self[key]end
+    function u:GetFractionComplete()return 1 end
+    function u:IsIdleState()return not self.M28OrdersLastOrders and not self.busy end
+    function u:CanPathTo(p)return not self.blocked end
+    return u
+end
+local a,b,c,d=unit(100),unit(119),unit(120),unit(94)
+local state={NearbyEnemies=true}
+local friends,foes={a},{b,c}
+brain.reserve=unit(47)
+function brain:GetUnitsAroundPoint(cat,p,r,side)
+    if side=='Enemy' then
+        if p[1]<100 and self.flank then return {b,c,self.flank} end
+        return foes
+    end
+    if cat==categories.COMMAND then return brain.acu and {brain} or {} end
+    if r==90 then return {a,brain.reserve} end
+    if cat~=screen then return brain.helper and {brain} or {} end
+    return friends
+end
+local replacement={{3,{85,0,20}}}
+local sent=0
+function M28Orders.UpdateRecordedOrders(u)
+    if u.diverted then u.M28OrdersLastOrders=replacement end
+end
+function M28Orders.IssueTrackedMove(u,p,delta,queue)
+    assert(u==a and p[1]<100 and (queue or u.M28OrdersLastOrders))
+    if u.reject then return end
+    sent=sent+1
+    u.M28OrdersLastOrders={{1,p}}
+end
+""" + tactics + """
+local all={a}
+local function run(now,units)return regroup(state,1,units or all,now or 210)end
+local function protect(obj,k,value)
+    local old=obj[k]
+    obj[k]=value
+    a.NemesisContactCheck=nil
+    test(run()==all and sent==0,'leave untouched '..k)
+    obj[k]=old
+end
+protect(brain,'NemesisOutnumbered',false)
+protect(roster.enemies,2,nil)
+protect(roster.enemies,3,{})
+protect(brain,'NemesisLostMex',{{p={190,0,20},expires=290}})
+protect(brain,'Human',true)
+protect(brain,'NemesisFallback',true)
+protect(brain,'NemesisSeaUntil',true)
+protect(state,'ZCore',true)
+protect(state,'NearbyEnemies',false)
+test(run(301)==all,'opening only')
+for _,key in {'M28UnitSpecialMicroActive','M28LAMAAToG','M28LRdTr','NemesisRecovery','NemesisBattery','Attached','blocked','busy','reject'} do
+    protect(a,key,true)
+end
+protect(a,'owner',{})
+protect(a,'UnitId','other')
+protect(a,'NemesisWingUntil',240)
+protect(a,'M28OrdersLastOrders',replacement)
+protect(a,'M28OrdersLastOrders',{{1},{1}})
+protect(a,'M28OrdersLastOrders',{{4,iM28AdvanceUntil=300}})
+protect(brain,'reserve',nil)
+protect(brain,'reserve',unit(145))
+protect(brain,'helper',true)
+protect(a,'hp',49)
+protect(b,'hidden',true)
+protect(c,'x',135)
+protect(b,'UnitId','strong')
+protect(brain,'acu',true)
+protect(brain,'flank',unit(67))
+protect(brain,'edge',true)
+protect(brain,'nuke',true)
+protect(M28Orders,'bDontConsiderCombinedArmy',false)
+friends={a,d}
+a.NemesisContactCheck=nil
+test(run()==all and sent==0,'fight at parity')
+friends={a}
+a.NemesisContactCheck=nil a.diverted=true
+test(run()==all and a.M28OrdersLastOrders==replacement and sent==0,'respect a changed order on refresh')
+a.diverted=nil a.M28OrdersLastOrders=nil a.NemesisContactCheck=nil
+d.UnitId='other' b.owner={}
+brain.flank=unit(67) brain.flank.hidden=true
+brain.NemesisLostMex={{p={120,0,20},expires=200},{p={191,0,20},expires=340}}
+local rest=run(220,{d,a,b})
+test(rest[1]==d and rest[2]==b and not rest[3] and sent==1,'only withhold an accepted move')
+test(sent==1,'no inference from a hidden second threat')
+brain.flank=nil
+test(not run(222)[1] and sent==1,'one brief step without a second order')
+test(run(225)==all and sent==1,'release promptly with a cooldown')
+a.M28OrdersLastOrders={{4,{130,0,20}}}
+test(not run(231)[1] and sent==2,'new contact after cooldown')
+a.hp=25 a.NemesisContactCheck=nil a.M28OrdersLastOrders=nil
+d.UnitId='tank' friends={a,d} foes[3]=unit(116)
+test(not run(244)[1] and sent==3,'a damaged tank can disengage with nearby cover')
+a.M28OrdersLastOrders=replacement
+test(run(232)==all and a.M28OrdersLastOrders==replacement,'new attack overrides withdrawal')
+""")
+
     start = land.index('    -- Recover recently lost extractors')
     review = land[start:land.index('    local manageFront=', start)]
     check(layout+' guarded extractor recovery', """
@@ -1863,7 +1991,7 @@ local calls,commands,tracked=0,0,0
 local function OnMexDeath(...) calls=calls+1 return 'native' end
 local p={10,1,10}
 local screen=9
-local function visibleMex(b,u)return b.identified end
+local function seenContact(b,u)return b.identified end
 local tank,builder={},{}
 local M28Utilities={
     IsTableEmpty=function(t)return not t or not next(t)end,
