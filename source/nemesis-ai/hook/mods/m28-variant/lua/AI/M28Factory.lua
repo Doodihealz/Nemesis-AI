@@ -1017,13 +1017,26 @@ do
     local choose = DetermineWhatToBuild
     DetermineWhatToBuild = function(brain, factory)
         local id, upgrade = choose(brain, factory)
-        if upgrade or (id ~= 'url0107' and id ~= 'brl0110') or factory[refsFactoryNextBlueprintOverride]
+        if upgrade or (id ~= 'url0107' and id ~= 'brl0110' and id ~= 'url0101') or factory[refsFactoryNextBlueprintOverride]
             or not brain.NemesisAI or brain.NemesisCloseFront ~= false or brain.NemesisFallback
             or brain.NemesisSeaUntil or brain.NemesisPersonality ~= 'nemesisai' then return id, upgrade end
         local now = GetGameTimeSeconds()
-        if now < 180 or now >= 780 or not brain[M28Map.refbCanPathToEnemyBaseWithLand]
-            or owner(brain.M28Team, M28Team, M28Map, M28Overseer) ~= brain
-            or not categories.url0103 or not factory:CanBuild('url0103') then return id, upgrade end
+        if now < 180 or now >= 900 or not brain[M28Map.refbCanPathToEnemyBaseWithLand]
+            or owner(brain.M28Team, M28Team, M28Map, M28Overseer) ~= brain then return id, upgrade end
+        -- Replace a surplus scout after the opening if the expansion crew
+        -- is depleted. Share the timer so adjacent factories stay on combat duty.
+        if id == 'url0101' then
+            if factory.UnitId == 'urb0101' and now >= 540 and now >= (brain.NemesisCrewTime or 0)
+                and brain:GetCurrentUnits(categories.url0101) >= 10
+                and brain:GetCurrentUnits(categories.url0105) + brain:GetCurrentUnits(categories.url0208) < 8
+                and brain:GetCurrentUnits(categories.url0107) >= 14
+                and factory:CanBuild('url0105') and not M28UnitInfo.IsUnitRestricted('url0105',brain:GetArmyIndex()) then
+                brain.NemesisCrewTime = now + 15
+                return 'url0105', false
+            end
+            return id, upgrade
+        end
+        if now >= 780 or not categories.url0103 or not factory:CanBuild('url0103') then return id, upgrade end
         local screen = brain:GetCurrentUnits(M28UnitInfo.refCategoryMobileDFLand - M28UnitInfo.refCategoryLightAttackBot)
         local army = brain:GetArmyIndex()
         if screen >= 3 and brain:GetCurrentUnits(categories.url0103) < screen

@@ -838,6 +838,26 @@ roster.friends[2]=enemy test(output()==id,'shared team') roster.friends[2]=nil
 tick=179 test(output()==id,'too soon')
 tick=180 test(output()=='url0103','normal production window')
 tick=780 test(output()==id,'release to stock planner')
+
+id='url0101' factory.UnitId='urb0101'
+categories.url0101=11 categories.url0105=12 categories.url0208=13 categories.url0107=14
+local count={[11]=10,[12]=5,[13]=2,[14]=14}
+function brain:GetCurrentUnits(cat)return count[cat] end
+tick=539 test(output()==id,'opening scouts')
+tick=540
+for k,v in {[11]=9,[12]=6,[13]=3,[14]=13} do
+    local old=count[k] count[k]=v test(output()==id,'preserve scout without surplus') count[k]=old
+end
+factory.M28FaOvrd=true test(output()==id,'explicit scout') factory.M28FaOvrd=nil
+factory.url0105=true test(output()==id,'no engineer') factory.url0105=nil
+banned.url0105=true test(output()==id,'restricted engineer') banned.url0105=nil
+brain.Human=true test(output()==id,'player retains scout') brain.Human=nil
+test(output()=='url0105','rebuild depleted crew')
+tick=554
+local other={UnitId='urb0101',CanBuild=factory.CanBuild}
+test(DetermineWhatToBuild(brain,other)==id,'shared cooldown')
+tick=555 test(output()=='url0105','one more engineer')
+tick=900 test(output()==id,'resume scout queue')
 """)
     start = factory.index('    local function duelOpeningScreen(')
     screen = factory[start:factory.index('    GetBlueprintToBuildForLandFactory = function(',start)]
