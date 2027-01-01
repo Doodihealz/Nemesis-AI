@@ -1908,6 +1908,7 @@ function brain:GetUnitsAroundPoint(cat,p,r,side)
         return self.remote and {} or {tank}
     end
     if cat==7 then return self.rebuilt and {self} or {} end
+    if self.other then return {builder,self.other} end
     return {builder}
 end
 function brain:CanBuildStructureAt()return not self.occupied end
@@ -2136,6 +2137,15 @@ test(not localCover(brain,tank:GetPosition(),tank,2),'outgoing tank does not cov
 blocked.M28OrdersLastOrders=nil
 test(not localCover(brain,tank:GetPosition(),tank,3),'preserve core garrison')
 test(localCover(brain,tank:GetPosition(),tank,2),'two spares remain in quiet territory')
+tank.M28OrdersLastOrders={{1,dest}}
+blocked.M28OrdersLastOrders={{4,dest}}
+test(not localCover(brain,tank:GetPosition(),tank,2),'a committed attack is not a spare')
+blocked.M28OrdersLastOrders={{1,dest},{1,p}}
+test(not localCover(brain,tank:GetPosition(),tank,2),'a queued route is not a spare')
+blocked.M28OrdersLastOrders={{1,dest}}
+test(localCover(brain,tank:GetPosition(),tank,2),'a moving group can spare an outgoing reinforcement')
+tank.M28OrdersLastOrders=nil blocked.M28OrdersLastOrders=nil
+
 
 -- A new threat on the remaining route invalidates our move, not a later order.
 brain.identified=true
@@ -2268,6 +2278,170 @@ test(commands==before+6,'a diverted order cannot reopen the early response windo
 brain.identified=true run(671)
 brain.identified=false run(673) run(675)
 test(commands==before+7,'a real takeover supersedes a diverted early order')
+
+-- The normal zone logic gets first refusal. Approaching troops renew
+-- that opportunity, while a stalled screen must eventually yield it.
+brain.rebuilt=true run(677) brain.rebuilt=false
+builder.job=nil builder.M28OrdersLastOrders=nil
+tick=370
+brain.NemesisLostMexCheck=nil
+brain.NemesisReserveCheck=nil
+brain.second=nil
+brain.remote=true
+brain.identified=true
+brain.occupied=true
+brain.reserve={blocked,tank,rear}
+brain.near=blocked
+blocked.x=104
+rear.x=148
+tank.x=169
+builder.x=86
+local count=commands
+lostAt(1,true)
+run(374) run(378)
+test(not brain.NemesisMexDetail,'wait for the local zone')
+blocked.x=90 run(380) run(382) run(386)
+test(not brain.NemesisMexDetail,'progress toward the site renews the local response')
+run(388)
+local relief=brain.NemesisMexDetail
+test(relief and relief.escort==tank and relief.rally,'stalled local screen can no longer suppress a pathable reserve')
+test(commands==count and not blocked.M28OrdersLastOrders,'no engineer in front of the relief tank')
+brain.danger=147 run(394)
+test(not brain.NemesisMexDetail and not relief.relief and not relief.closest,'route danger releases the tank and resets progress')
+brain.danger=nil
+tank.x=85
+blocked.x=95
+rear.x=99
+brain.near=tank
+lostAt(1,true)
+run(398) run(402)
+test(not brain.NemesisMexDetail,'first wait applies to a nearby reserve too')
+brain.neighbors={blocked,tank}
+run(406)
+test(not brain.NemesisMexDetail,'do not empty the nearer garrison')
+brain.neighbors=nil
+run(412)
+test(brain.NemesisMexDetail and brain.NemesisMexDetail.escort==tank,'nearby spare can cover an unanswered request')
+brain.danger=10 run(414)
+test(not brain.NemesisMexDetail and commands==count,'enemy fire cancels the trip before dispatch')
+brain.danger=nil
+brain.identified=false
+brain.occupied=false
+brain.reserve=nil
+brain.near=nil
+brain.remote=false
+
+-- A confirmed occupation has been cleared by a regular patrol.
+tick=420
+brain.NemesisLostMexCheck=nil
+brain.NemesisReserveCheck=nil
+brain.identified=true
+brain.second=nil
+builder.job=nil builder.M28OrdersLastOrders=nil
+builder.x=96
+tank.x=18
+local sentBefore=commands
+lostAt(1,true)
+run(424)
+brain.identified=false
+run(426) run(428) run(430)
+test(commands==sentBefore,'do not extend on a brief patrol sighting')
+brain.ridge=true run(432)
+test(commands==sentBefore,'ridge blocks extended patrol response')
+brain.ridge=nil brain.routeBlocked=true run(434)
+test(commands==sentBefore,'no remote engineer along an unverified route')
+brain.routeBlocked=false brain.danger=74 run(436)
+test(commands==sentBefore,'check intermediate points on the builder route')
+brain.danger=nil
+builder.state='Reclaiming' run(438)
+test(commands==sentBefore,'leave an active reclaimer in place')
+builder.state=nil
+local other={}
+for k,v in builder do other[k]=v end
+other.x=18 other.state='Building'
+brain.other=other run(440)
+test(commands==sentBefore,'an engineer on site prevents redundant remote dispatch')
+brain.other=nil
+builder.x=124 run(442)
+test(commands==sentBefore,'ordinary patrol has a shorter reach than a dedicated escort')
+builder.x=96 run(444)
+test(commands==sentBefore+1 and builder.job==5,'stable cover permits one distant builder')
+run(446) run(448)
+test(commands==sentBefore+1,'avoid duplicate long trips')
+brain.rebuilt=true run(450) brain.rebuilt=false
+builder.job=nil builder.M28OrdersLastOrders=nil
+brain.identified=true
+lostAt(1,true)
+run(454)
+brain.identified=false
+run(456) run(458)
+tank.x=60 run(460) tank.x=18 run(462) run(464)
+test(commands==sentBefore+1,'lost vision restarts the patrol wait')
+brain.identified=true run(466) brain.identified=false
+run(468) run(470) run(472)
+test(commands==sentBefore+1,'renewed occupation restarts clearance')
+run(474)
+test(commands==sentBefore+2,'fresh uninterrupted cover reopens the route')
+tank.x=60 run(476)
+test(builder.job==5,'a passing patrol can leave a still safe route')
+brain.danger=74 run(480) brain.danger=nil
+test(not builder.job and not builder.M28OrdersLastOrders,'withdraw an exposed builder after the patrol moves on')
+
+local function patrolTrip(t)
+    tick=t
+    tank.x=18
+    builder.job=nil builder.M28OrdersLastOrders=nil
+    brain.identified=true
+    lostAt(1,true)
+    run(t+4)
+    brain.identified=false
+    for j=6,12,2 do run(t+j) end
+    assert(builder.job==5)
+end
+patrolTrip(490)
+brain.identified=true run(504) brain.identified=false
+test(not builder.job and not builder.M28OrdersLastOrders,'reoccupation cancels an unfinished approach')
+patrolTrip(520)
+builder.M28OrdersLastOrders=replacement
+brain.danger=10 run(534) brain.danger=nil
+test(builder.M28OrdersLastOrders==replacement and builder.job==5,'never cancel a reassigned patrol builder')
+patrolTrip(550)
+brain.NemesisFallback=true run(564) brain.NemesisFallback=nil
+test(not builder.job and not builder.M28OrdersLastOrders,'recall a distant builder during fallback')
+patrolTrip(580)
+brain.foundation=true brain.rebuilt=true run(594) brain.rebuilt=false brain.foundation=nil
+test(builder.job==5 and builder.M28OrdersLastOrders,'do not interrupt construction at the marker')
+-- A reserve already on site may admit a path beyond the initial radius,
+-- with time to finish. Never extend recruitment or run past twelve minutes.
+tick=310 brain.NemesisLostMexCheck=nil brain.NemesisReserveCheck=nil
+builder.job=nil builder.M28OrdersLastOrders=nil builder.x=92
+tank.x=169 tank.M28OrdersLastOrders=nil
+blocked.x=135 rear.x=180
+brain.identified=true brain.reserve={blocked,tank,rear} brain.remote=true
+lostAt(1,true)
+run(316)
+local distant=brain.NemesisMexDetail
+assert(distant and distant.rally)
+tank.x=17 builder.x=140 brain.identified=false
+run(392) run(394) run(396)
+test(not builder.job,'keep original range until a sustained hold')
+brain.danger=118 run(398)
+test(not builder.job,'reject a dangerous extended route')
+brain.danger=nil run(400)
+test(builder.job==5 and distant.stop>distant.expires,'allow time to finish one remote rebuild')
+run(462)
+test(brain.NemesisMexDetail==distant and builder.job==5,'retain escort through the authorized extension')
+run(distant.stop)
+test(not brain.NemesisMexDetail and not builder.job,'release an unfinished trip at the extended deadline')
+brain.identified=true tank.x=169 builder.x=92
+tick=600 lostAt(1,true) run(606)
+assert(brain.NemesisMexDetail)
+tank.x=17 builder.x=140 brain.identified=false
+run(650) run(656)
+test(not builder.job,'decline a long trip that would outrun the opening window')
+
+
+
 
 """)
     engineer = (ai/'M28Engineer.lua').read_text()
