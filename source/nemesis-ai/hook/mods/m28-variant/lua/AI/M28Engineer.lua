@@ -1991,6 +1991,133 @@ do
         end
     end
 
+    -- Confirm a sustained idle spell before helping local air production.
+    -- Expansion, repair and reclaim have already had first choice.
+    local function outpost(brain,team,plateau,data,state,spares,now)
+        local previous = state.NemesisPadIdle
+        state.NemesisPadIdle = nil
+        local island = data[M28Map.subrefLZIslandRef]
+        if not island or not spares[1] or not spares[1][2] or state[M28Map.subrefLZbCoreBase]
+            or brain.NemesisPersonality ~= 'nemesisai'
+            or brain[M28Overseer.refbCloseToUnitCap]
+            or not M28Utilities.IsTableEmpty(data[M28Map.subrefMexUnbuiltLocations]) then return end
+        local region = M28Map.tAllPlateaus[plateau]
+        local zones = region and region[M28Map.subrefPlateauLandZones]
+        local counts = region and region[M28Map.subrefPlateauIslandMexCount]
+        local deposits = counts and counts[island]
+        if not zones or table.getn(zones) ~= 1 or not deposits or deposits < 1 or deposits > 2
+            or LandOwner(team,M28Team,M28Map,M28Overseer) ~= brain
+            or M28Map.GetClosestPlateauOrZeroAndZoneToPosition(M28Map.GetPlayerStartPosition(brain)) == plateau then return end
+
+        -- Rebuild from this pass only, keyed by entity id without unit refs.
+        -- Missing or ineligible workers never carry their streak forward.
+        local current = {}
+        local crew = {}
+        for _,worker in spares[1] do
+            if eligible(worker,brain,now) and EntityCategoryContains(categories.TECH1,worker.UnitId)
+                and M28Utilities.IsTableEmpty(worker[reftQueuedBuildings]) then
+                local pos = worker:GetPosition()
+                if M28Map.GetClosestPlateauOrZeroAndZoneToPosition(pos) == plateau then
+                    local id = worker:GetEntityId()
+                    local former = previous and previous[id]
+                    local gap = former and now-former.at
+                    local since = now
+                    if gap and gap >= 3 and gap <= 9
+                        and M28Utilities.GetDistanceBetweenPositions(former.pos,pos) <= 1 then since = former.since end
+                    local record = {since=since,at=now,pos={pos[1],pos[2],pos[3]}}
+                    current[id] = record
+                    table.insert(crew,{worker=worker,pos=pos,since=since})
+                end
+            end
+        end
+        if crew[1] then state.NemesisPadIdle = current end
+        if not crew[2] or now < (state.NemesisPadAfter or 0) then return end
+        table.sort(crew,function(a,b)
+            if a.since ~= b.since then return a.since < b.since end
+            return a.worker:GetEntityId() < b.worker:GetEntityId()
+        end)
+
+        local function safe(pos)
+            return not NemesisBuilderExposed(brain,pos,40,22,4)
+                and not M28Conditions.IsTargetNearActiveNukeTarget(pos,team,65)
+        end
+
+        -- The allocator can forget a spare action without replacing the
+        -- engine guard. Only cancel our original order, never its successor.
+        local function release(worker,factory,plane,order)
+            -- Allow a temporary dodge ten more seconds to finish. Never
+            -- clear a replacement order or interrupt active micro.
+            for second=1,20 do
+                WaitTicks(10)
+                if not M28UnitInfo.IsUnitValid(worker) or worker:GetAIBrain() ~= brain then return end
+                local queue = worker[M28Orders.reftiLastOrders]
+                local action = worker[refiAssignedAction]
+                if not queue or queue[1] ~= order or queue[2] or worker[refbPrimaryBuilder]
+                    or (action and action ~= refActionAssistAirFactory)
+                    or not (M28Orders.bDontConsiderCombinedArmy or worker.M28Active) then return end
+                if not worker[M28UnitInfo.refbSpecialMicroActive] and (
+                    second >= 10 or not M28UnitInfo.IsUnitValid(factory) or factory:IsPaused()
+                    or factory:GetAIBrain() ~= brain or factory:GetFocusUnit() ~= plane
+                    or not M28UnitInfo.IsUnitValid(plane) or plane:GetFractionComplete() >= 1
+                    or brain:GetEconomyStored('MASS') < 20 or brain:GetEconomyStored('ENERGY') < 250
+                    or not M28Utilities.IsTableEmpty(data[M28Map.subrefMexUnbuiltLocations])
+                    or state[M28Map.subrefbDangerousEnemiesInThisLZ] or (state[M28Map.refiEnemyAirToGroundThreat] or 0) > 0) then
+                    M28Orders.IssueTrackedClearCommands(worker)
+                    return
+                end
+            end
+        end
+
+        -- Do not pull a lone spare off its zone. Require at least one
+        -- engineer close enough to contribute within the short assist.
+        local function hasCrew(site)
+            if M28Map.GetClosestPlateauOrZeroAndZoneToPosition(site) ~= plateau then return false end
+            local count,close = 0,false
+            for _,other in crew do
+                local distance = M28Utilities.GetDistanceBetweenPositions(other.pos,site)
+                if distance <= 48 then count = count+1 end
+                if distance <= 16 then close = true end
+                if count >= 2 and close then return true end
+            end
+            return false
+        end
+
+        local function assist(worker,pos,factory)
+            if not M28UnitInfo.IsUnitValid(factory) or factory:GetAIBrain() ~= brain or factory:IsPaused()
+                or factory:GetFractionComplete() < 1 or factory:IsUnitState('Upgrading')
+                or table.getn(factory:GetGuards() or {}) >= 2 then return end
+            local plane = factory:GetFocusUnit()
+            if not M28UnitInfo.IsUnitValid(plane) or plane:GetFractionComplete() >= 1
+                or not EntityCategoryContains(categories.MOBILE*categories.AIR-categories.SCOUT-categories.ENGINEER,plane.UnitId) then return end
+            local site = factory:GetPosition()
+            if not hasCrew(site) or not safe(site) or not NavUtils.CanPathTo(M28UnitInfo.GetUnitPathingType(worker),pos,site)
+                or not import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').CanFundOptionalBuild(brain,worker,plane.UnitId,4,50,400) then return end
+
+            M28Orders.IssueTrackedGuard(worker,factory,false,'NemPad',false)
+            local queue = worker[M28Orders.reftiLastOrders]
+            local order = queue and queue[1]
+            if order and order[M28Orders.subrefoOrderUnitTarget] == factory and worker:GetCommandQueue()[1]
+                and order[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueGuard then
+                TrackEngineerAction(worker,refActionAssistAirFactory,false,100,nil,nil,true)
+                ForkThread(release,worker,factory,plane,order)
+                state.NemesisPadAfter = now+5
+                return true
+            end
+        end
+
+        for _,candidate in crew do
+            if now-candidate.since >= 30 and safe(candidate.pos) then
+                local worker,pos = candidate.worker,candidate.pos
+                for _,factory in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryAirFactory,pos,32,'Ally') do
+                    if assist(worker,pos,factory) then
+                        current[worker:GetEntityId()] = nil
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
     local report=UpdateSpareEngineerNumber
     UpdateSpareEngineerNumber=function(state,spares)
         report(state,spares)
@@ -2047,6 +2174,7 @@ do
                 if budget==0 then break end
             end
         end
+        if outpost(brain,team,plateau,data,state,spares,now) then return end
         if now<600 or not LandDuel(brain,M28Team,M28Map,M28Overseer,true) then return end
         local mass=brain:GetEconomyStored('MASS')
         local energy=brain:GetEconomyStored('ENERGY')

@@ -4,6 +4,28 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Outpost assistance in v454
+
+At a small, fully claimed outpost, two engineers can have no local jobs even while their factory is building aircraft. Nemesis now checks spare T1 engineers after ordinary assignments and reclaim. It offers the longest waiting eligible worker a short assist after 30 seconds of repeated idle observations. This requires at least two spare workers within 48 map units of the factory, including one within 16. The selected worker must be within 32 units, have a clear path and be able to help without exhausting reserves.
+
+The assist covers one aircraft for up to ten seconds. A fresh extractor job, a change of product, low reserves or a local threat can end it sooner. The monitor leaves replacement orders alone and gives temporary combat maneuvers up to ten extra seconds to finish before it stops checking.
+
+| Six paired 16-minute Icelands openings | v452 | v453 | v454 |
+|---|---:|---:|---:|
+| Idle engineer-seconds | 23,339 | 22,605 | 22,170 |
+| Idle from the 30th consecutive second | 2,901 | 2,181 | 1,826 |
+| Stationary without active work from the 30th second, including queued orders | 2,731 | 2,200 | 1,694 |
+| Working engineer-seconds | 61,966 | 63,566 | 63,024 |
+| Extractor-seconds | 96,180 | 97,815 | 97,370 |
+| Completed extractors at cutoff | 159 | 177 | 185 |
+| Mass reclaimed | 149,176 | 151,552 | 154,011 |
+
+These are the same starts and seeds used for the v453 comparison below. The stationary check counts movement below 0.2 map units per second. It overlaps idle time. These openings informed tuning and ended before victory or defeat.
+
+The original Aeon opening's longest idle stretch fell from 180 to 139 seconds. Another Aeon seed added 217 idle engineer-seconds and three extractors. On two additional Aeon seeds, idle time from the 30th second fell from 828 to 797 seconds combined. Both versions finished with 62 extractors. Total idle time fell from 7,199 to 7,112 seconds, but the idle share increased from 5.629% to 5.644% because the army had fewer engineer-seconds.
+
+Across all eight pairs against Aeon M28 AIx Rush, prolonged idle time fell 12.8% versus v453. Four pairs improved, three were unchanged and one worsened. Mass reclaimed rose 1.3% and completed extractors rose from 239 to 247. Total working time fell 0.9% and extractor-seconds fell 0.4%. These tests measure the opening on one map.
+
 ## Outpost crews in v453
 
 A T1 air factory can receive requests for engineers who cannot walk off its plateau. Nemesis now checks the local crew and completed extractors before filling routine orders. On a fully claimed, single-zone outpost with one or two mass deposits and at least two nearby T1 engineers, the factory can substitute an interceptor. Unclaimed resources, large reclaim fields, active ground threats, low energy, eight or more fighters and priority engineer requests keep the normal production choice. The check leaves existing orders alone.
