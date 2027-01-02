@@ -4,6 +4,23 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Isolated Aeon engineers in v457
+
+On Icelands, a spare T1 engineer needed 12 seconds to start helping its air factory. The old assist allowed ten. In the original opening, v456 sent the engineer at 11:15 and it did no observed work on that order. In v457 it left at 9:35, began assisting at 9:47 and helped for five observed seconds.
+
+At a fully claimed outpost with one zone and one or two mass deposits, Aeon still gives expansion, repairs and reclaim first choice. Two spare T1 engineers must be within 48 map units of the factory, including one within 28. A worker within 16 units can help after 24 seconds of observed idleness. A worker farther out, up to 32 units away, can leave after 14 seconds and gets up to 20 seconds to travel and help. That longer trip requires an aircraft at most half built. An open mass point, local threat, change of aircraft or low reserves can end the assist early. A new assignment takes precedence.
+
+| Icelands versus M28 AIx Rush, 16 minutes | v456 | v457 |
+|---|---:|---:|
+| Longest idle streak in the original Aeon opening | 139 s | 86 s |
+| Idle time from the 30th consecutive second in that opening | 390 s | 155 s |
+| Idle time from the 30th consecutive second across seven Aeon openings | 2,617 s | 2,054 s |
+| Share of engineer time idle across those seven | 5.860% | 5.815% |
+| Time holding completed extractors across those seven | 110,825 s | 111,950 s |
+| Completed extractors at cutoff across those seven | 165 | 162 |
+
+The 12 matched openings used ordinary starts with no scripted reinforcements. Prolonged idleness fell in four Aeon pairs and tied in three. The other five pairs covered UEF, Cybran and Seraphim. All five matched v456. An earlier trial raised prolonged idleness from 377 to 480 seconds in one UEF opening, so only Aeon uses the earlier dispatch. All four additional checks tied, including two Aeon starts. Across the Aeon pairs, mass lost rose from 77,674 to 79,753 and enemy mass destroyed rose from 68,438 to 71,360. A different Aeon opening still had a 234-second stall. These results measure worker use on one map. No game reached a victory decision.
+
 ## Amphibious patrols and late construction in v456
 
 Bricks assigned to hunt submarines could spend two minutes circling an empty pool. The naval planner kept issuing search orders, so the units looked busy. Nemesis now checks all water zones in small ponds before sending reinforcements. After eight quiet seconds, it returns stranded amphibious combat units to land command. It preserves real naval engagements, queued landings and ordinary crossings. For units still waiting to regroup in the water, it also checks a limited number of routes to safe, reachable shore.

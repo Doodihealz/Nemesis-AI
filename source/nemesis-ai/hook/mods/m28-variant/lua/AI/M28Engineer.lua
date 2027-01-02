@@ -2111,10 +2111,10 @@ do
 
         -- The allocator can forget a spare action without replacing the
         -- engine guard. Only cancel our original order, never its successor.
-        local function release(worker,factory,plane,order)
+        local function release(worker,factory,plane,order,limit)
             -- Allow a temporary dodge ten more seconds to finish. Never
             -- clear a replacement order or interrupt active micro.
-            for second=1,20 do
+            for second=1,limit+10 do
                 WaitTicks(10)
                 if not M28UnitInfo.IsUnitValid(worker) or worker:GetAIBrain() ~= brain then return end
                 local queue = worker[M28Orders.reftiLastOrders]
@@ -2123,7 +2123,7 @@ do
                     or (action and action ~= refActionAssistAirFactory)
                     or not (M28Orders.bDontConsiderCombinedArmy or worker.M28Active) then return end
                 if not worker[M28UnitInfo.refbSpecialMicroActive] and (
-                    second >= 10 or not M28UnitInfo.IsUnitValid(factory) or factory:IsPaused()
+                    second >= limit or not M28UnitInfo.IsUnitValid(factory) or factory:IsPaused()
                     or factory:GetAIBrain() ~= brain or factory:GetFocusUnit() ~= plane
                     or not M28UnitInfo.IsUnitValid(plane) or plane:GetFractionComplete() >= 1
                     or brain:GetEconomyStored('MASS') < 20 or brain:GetEconomyStored('ENERGY') < 250
@@ -2135,21 +2135,30 @@ do
             end
         end
 
-        -- Do not pull a lone spare off its zone. Require at least one
-        -- engineer close enough to contribute within the short assist.
+        -- Earlier dispatch helped Aeon in paired openings but hurt UEF.
+        -- Keep the original timings and crew radius for the other factions.
+        local aeon = brain:GetFactionIndex() == M28UnitInfo.refFactionAeon
+        local crewRadius = aeon and 28 or 16
+
+        -- Keep a second builder on the island. If both are far from
+        -- the pad, leave them available to the ordinary planner.
         local function hasCrew(site)
             if M28Map.GetClosestPlateauOrZeroAndZoneToPosition(site) ~= plateau then return false end
             local count,close = 0,false
             for _,other in crew do
                 local distance = M28Utilities.GetDistanceBetweenPositions(other.pos,site)
                 if distance <= 48 then count = count+1 end
-                if distance <= 16 then close = true end
+                if distance <= crewRadius then close = true end
                 if count >= 2 and close then return true end
             end
             return false
         end
 
-        local function assist(worker,pos,factory)
+        -- A distant worker can spend the entire guard window walking.
+        -- Let it leave earlier for a fresh plane and keep the same total
+        -- wait plus assist budget as a worker already near the pad.
+        local idleDelay, travelAllowance = aeon and 24 or 30, aeon and 10 or 0
+        local function assist(worker,pos,factory,age)
             if not M28UnitInfo.IsUnitValid(factory) or factory:GetAIBrain() ~= brain or factory:IsPaused()
                 or factory:GetFractionComplete() < 1 or factory:IsUnitState('Upgrading')
                 or table.getn(factory:GetGuards() or {}) >= 2 then return end
@@ -2157,6 +2166,9 @@ do
             if not M28UnitInfo.IsUnitValid(plane) or plane:GetFractionComplete() >= 1
                 or not EntityCategoryContains(categories.MOBILE*categories.AIR-categories.SCOUT-categories.ENGINEER,plane.UnitId) then return end
             local site = factory:GetPosition()
+            local distance = M28Utilities.GetDistanceBetweenPositions(pos,site)
+            local travel = distance > 16 and travelAllowance or 0
+            if age < idleDelay-travel or (travel > 0 and plane:GetFractionComplete() > 0.5) then return end
             if not hasCrew(site) or not safe(site) or not NavUtils.CanPathTo(M28UnitInfo.GetUnitPathingType(worker),pos,site)
                 or not import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').CanFundOptionalBuild(brain,worker,plane.UnitId,4,50,400) then return end
 
@@ -2166,17 +2178,18 @@ do
             if order and order[M28Orders.subrefoOrderUnitTarget] == factory and worker:GetCommandQueue()[1]
                 and order[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueGuard then
                 TrackEngineerAction(worker,refActionAssistAirFactory,false,100,nil,nil,true)
-                ForkThread(release,worker,factory,plane,order)
+                ForkThread(release,worker,factory,plane,order,10+travel)
                 state.NemesisPadAfter = now+5
                 return true
             end
         end
 
         for _,candidate in crew do
-            if now-candidate.since >= 30 and safe(candidate.pos) then
+            local age = now-candidate.since
+            if age >= idleDelay-travelAllowance and safe(candidate.pos) then
                 local worker,pos = candidate.worker,candidate.pos
                 for _,factory in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryAirFactory,pos,32,'Ally') do
-                    if assist(worker,pos,factory) then
+                    if assist(worker,pos,factory,age) then
                         current[worker:GetEntityId()] = nil
                         return true
                     end

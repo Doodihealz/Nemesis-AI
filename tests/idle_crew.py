@@ -21,7 +21,7 @@ categories={TECH1=tag('t1'),LAND=tag('land'),COMMAND=tag('command'),SUBCOMMANDER
     POD=tag('pod'),EXPERIMENTAL=tag('experimental'),MOBILE=tag('mobile'),AIR=tag('air'),
     SCOUT=tag('scout'),ENGINEER=tag('engineer')}
 function EntityCategoryContains(c,id)return not not c.test(id)end
-M28UnitInfo={refCategoryEngineer=tag('engineer'),refCategoryAirFactory=tag('factory'),
+M28UnitInfo={refFactionAeon=2,refCategoryEngineer=tag('engineer'),refCategoryAirFactory=tag('factory'),
     refbSpecialMicroActive='M28UnitSpecialMicroActive',refiTimeLastTriedRetreating='M28UnitTimeLstRetr',
     IsUnitValid=function(u)return u and not u.Dead end,GetUnitPathingType=function()return 'Land'end}
 M28Map={subrefLZbCoreBase='ZCore',subrefLZIslandRef='Island',subrefPlateauIslandMexCount='M28IslandMexCount',
@@ -85,6 +85,7 @@ end
 local function reset()
     serial=0
     brain={NemesisPersonality='nemesisai',start={pl=1},mass=100,energy=1000}
+    function brain:GetFactionIndex()return self.faction or 2 end
     function brain:GetEconomyStored(r)return r=='MASS' and self.mass or self.energy end
     function brain:GetUnitsAroundPoint(c,p,r,a)
         assert(EntityCategoryContains(c,'factory') and r==32 and a=='Ally','factory query')
@@ -108,14 +109,14 @@ local checks=0
 local function check(ok,name)assert(ok,name)checks=checks+1 end
 local function pass(t)return outpost(brain,1,2,data,state,spares,t)end
 local function wait(first,last,step)
-    for t=first or 100,last or 128,step or 4 do assert(not pass(t),'must remain spare at '..t)end
+    for t=first or 100,last or 120,step or 4 do assert(not pass(t),'must remain spare at '..t)end
 end
 local function accepted()
     wait()
-    assert(pass(132)==true and issued==1 and tracked==1 and table.getn(threads)==1,'one delayed assignment')
+    assert(pass(124)==true and issued==1 and tracked==1 and table.getn(threads)==1,'one delayed assignment')
     local u=threads[1].args[1]
     assert(u.M28OrdersLastOrders[1][3]==factory and u.commands[1] and u.M28EngAssignedAction==19,'guard and tracking')
-    assert(state.NemesisPadAfter==137 and cleared==0 and not state.NemesisPadIdle[u:GetEntityId()],'cooldown and consumed history')
+    assert(state.NemesisPadAfter==129 and cleared==0 and not state.NemesisPadIdle[u:GetEntityId()],'cooldown and consumed history')
     return u
 end
 local function runMonitor()local t=threads[1]t.fn(unpack(t.args))end
@@ -124,23 +125,31 @@ local function reject(name,change)
     wait(100,140)
     check(tracked==0 and table.getn(threads)==0 and cleared==0 and state.NemesisPadAfter==before,name)
 end
+for _,faction in {1,3,4} do
+    reset() brain.faction=faction
+    wait(100,128)
+    check(pass(132) and issued==1,'original delay for other factions')
+    runMonitor()
+    check(cleared==1 and ticks==10,'original duration for other factions')
+    reject('original crew radius for other factions',function()brain.faction=faction factory.pos[1]=17 end)
+end
 reset() wait()
-check(issued==0,'28 seconds is too early')
-check(pass(132) and issued==1,'32 seconds of repeated eligibility engages')
-reset() wait(100,127,3)
-check(pass(130),'exact 30 second age and 3 second gaps')
-reset() wait(100,127,9)
-check(pass(136),'9 second observation gaps accepted')
-reset() wait() check(not pass(138),'10 second gap resets age')
-wait(142,166) check(pass(170),'new full streak after gap')
-reset() wait() check(not pass(130),'2 second gap resets age')
+check(issued==0,'20 seconds is too early for a nearby worker')
+check(pass(124) and issued==1,'24 seconds of repeated eligibility engages')
+reset() wait(100,121,3)
+check(pass(124),'exact 24 second age and 3 second gaps')
+reset() wait(100,118,9)
+check(pass(127),'9 second observation gaps accepted')
+reset() wait() check(not pass(130),'10 second gap resets age')
+wait(134,150) check(pass(154),'new full streak after gap')
+reset() wait() check(not pass(122),'2 second gap resets age')
 reset() wait() all(function(u)u.pos[1]=2 end)
-check(not pass(132),'movement resets age')wait(136,160)check(pass(164),'new stationary streak matures')
-reset() wait() all(function(u)u.paused=true end)pass(132)
+check(not pass(124),'movement resets age')wait(128,144)check(pass(148),'new stationary streak matures')
+reset() wait() all(function(u)u.paused=true end)pass(124)
 check(state.NemesisPadIdle==nil,'ineligible workers leave no history')
-all(function(u)u.paused=false end)wait(136,164)check(pass(168),'eligibility interruption requires new full streak')
+all(function(u)u.paused=false end)wait(128,148)check(pass(152),'eligibility interruption requires new full streak')
 reset() funded=false wait()
-local departed=spares[1][3]spares[1][3]=nil pass(132)
+local departed=spares[1][3]spares[1][3]=nil pass(124)
 check(not state.NemesisPadIdle[departed:GetEntityId()],'departed worker removed from rebuilt history')
 local numeric=true
 for id,record in state.NemesisPadIdle do
@@ -148,8 +157,8 @@ for id,record in state.NemesisPadIdle do
 end
 check(numeric and getmetatable(state.NemesisPadIdle)==nil,'history has numeric keys and no unit or weak references')
 reset() local a,b,c=spares[1][1],spares[1][2],spares[1][3]
-a.M28EngAssignedAction=1 pass(100)a.M28EngAssignedAction=nil wait(104,128)
-check(pass(132) and threads[1].args[1]==b,'longest idle outranks lower entity id')
+a.M28EngAssignedAction=1 pass(100)a.M28EngAssignedAction=nil wait(104,120)
+check(pass(124) and threads[1].args[1]==b,'longest idle outranks lower entity id')
 reset() a,b,c=spares[1][1],spares[1][2],spares[1][3]spares[1]={c,b,a}
 check(accepted()==a,'equal idle ages use entity id, independent of pool order')
 reset() spares[1][3]=nil check(accepted()==spares[1][1],'two eligible spares suffice')
@@ -157,12 +166,41 @@ reset() spares[1][3]=nil spares[1][2].pos[1]=48
 check(accepted()==spares[1][1],'48 radius boundary counts both on-site spares')
 reset() factory.pos[1]=16
 check(accepted()==spares[1][1],'short walk boundary')
-reject('too far to help before cutoff',function()factory.pos[1]=17 end)
-reset() spares[1][1].pos[1]=32
-check(accepted()==spares[1][1],'longer walk only with a local crew')
+reject('whole crew too far to help',function()factory.pos[1]=29 end)
+reject('fractional distance beyond crew radius',function()factory.pos[1]=28.01 end)
+local function remote()
+    reset()factory.pos[1]=28
+    wait(100,110,5)
+    check(pass(114) and issued==1,'exact 14 seconds starts a longer approach for a fresh plane')
+    return threads[1].args[1]
+end
+remote()runMonitor()
+check(cleared==1 and ticks==20,'distant approach has a bounded travel allowance')
+remote()plane.fraction=1 runMonitor()
+check(cleared==1 and ticks==1,'completion during approach stops the guard')
+remote()data.MexAvailLoc={{}}runMonitor()
+check(cleared==1 and ticks==1,'new deposit preempts a distant assist')
+local walking=remote()
+atTick=function(n)if n==18 then walking.M28OrdersLastOrders={{1}} end end
+runMonitor()check(cleared==0 and ticks==18,'respect native work during longer approach')
+walking=remote()
+atTick=function(n)
+    if n==18 then walking.M28UnitSpecialMicroActive=true end
+    if n==24 then walking.M28UnitSpecialMicroActive=false end
+end
+runMonitor()check(cleared==1 and ticks==24,'release after a late dodge during longer approach')
+remote()brain.mass=19 runMonitor()
+check(cleared==1 and ticks==1,'falling reserves interrupt a distant assist')
+reset()factory.pos[1]=17 wait(100,110,5)
+check(not pass(113),'a distant worker never starts before 14 seconds')
+reject('late aircraft cannot justify a long walk',function()factory.pos[1]=17 plane.fraction=.51 end)
+reset()plane.fraction=.51 spares[1][1].pos[1]=32
+check(accepted()==spares[1][2],'a late aircraft can still use a closer worker')
+reset()spares[1][1].pos[1]=32 wait(100,112)
+check(pass(116) and threads[1].args[1]==spares[1][1],'outer boundary with another local worker')
 reset() spares[1][1].pos[1]=33
 check(accepted()==spares[1][2],'out-of-range worker stays spare')
-reset() accepted() funded=false pass(136)
+reset() accepted() funded=false pass(128)
 check(state.NemesisPadIdle[spares[1][2]:GetEntityId()].since==100,'cooldown still samples remaining idle crew')
 reject('missing T1 pool',function()spares[1]=nil end)
 reject('only one spare',function()spares[1][2]=nil spares[1][3]=nil end)
