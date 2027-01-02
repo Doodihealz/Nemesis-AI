@@ -33,6 +33,24 @@ end
         print(result.stdout, end='')
 
 
+cadence = section(ai / 'M28Overseer.lua', 'function ConsiderSlowdownForHighUnitCount()', 'function DebugCheckProfiling(')
+exercise('standalone-order-interval', """
+local ScenarioInfo={Options={}}
+local M28Land,M28Air,M28Navy={},{},{}
+local refiRoughTotalUnitsInGame=4500
+local function GetArmyUnitCostTotal() error('unnecessary population scan') end
+local ArmyBrains={{GetArmyIndex=function() return 1 end}}
+""" + cadence + """
+for _,test in {{'1.0',11},{'1.1',12},{'2.0',21},{'5.0',51},{'bad',11}} do
+    ScenarioInfo.Options.M28TimeBetweenOrders=test[1]
+    GlobalOverseer()
+    ConsiderSlowdownForHighUnitCount()
+    check(M28Land.iTicksPerLandCycle==test[2], 'land interval at high unit count')
+    check(M28Air.iExtraTicksToWaitBetweenAirCycles==test[2]-11, 'extra air delay')
+    check(M28Navy.iTicksPerNavyCycle==math.min(40,test[2]), 'navy interval capped for bombardment')
+end
+""")
+
 for layout in (ai, hook):
     prefix = 'standalone ' if layout == ai else 'mixed '
     ranges = section(layout / 'M28Land.lua', 'local outranged = false', 'if outranged then')
@@ -50,6 +68,133 @@ check(not outranges({{},{M28UCRN=30}}),'equal or missing range')
 check(not outranges(nil) and not outranges({}),'threat score alone cannot identify range')
 """)
     engineer = (layout / 'M28Engineer.lua').read_text()
+    population = section(layout / 'M28Engineer.lua', 'function ConsiderDestroyingLowTechEngineers(',
+                         '\nfunction RecordUnitAsCaptureTarget(') if layout == ai else section(
+                         layout / 'M28Engineer.lua', '-- Generated shared engineer population correction.',
+                         '\n-- Nemesis strategy, shared by standalone and mixed skirmishes.')
+    exercise(prefix + 'engineer population limits', """
+local function refs(t)return setmetatable(t or {},{__index=function(_,k)return k end})end
+local M28UnitInfo=refs({refCategoryEngineer=1,refbCampaignTriggerAdded='M28Trg'})
+local categories={TECH1=2,TECH2=3,TECH3=4}
+local M28Map=refs({subrefPlateauLandZones='M28PlateauLandZones',subrefPondWaterZones='PondWZ',
+    subrefLZTeamData='Subteam',subrefWZTeamData='PWZTeam',subreftoLZOrWZAlliedUnits='Allies'})
+local M28Overseer={refbCloseToUnitCap='M28OCloseToUnitCap'}
+local M28Profiler={FunctionProfiler=function()end}
+local M28Utilities={IsTableEmpty=function(t)return not t or not next(t)end}
+local low,high,firstTier,secondTier,brain,killed
+function EntityCategoryFilterDown(c,list)
+    if c==5 then return low elseif c==4 then return high elseif c==2 then return firstTier elseif c==3 then return secondTier end
+    error('unexpected category')
+end
+local M28Orders={IssueTrackedKillUnit=function(u)killed=killed+1 end}
+local refbPrimaryBuilder='M28EngPrimaryBuilder'
+local function unit()
+    local u={}
+    function u:GetAIBrain()return brain end
+    function u:GetPosition()return {0,0,0}end
+    function u:IsUnitState(s)return self[s]end
+    return u
+end
+local function reset(total,nlow,nhigh,cap,water)
+    killed=0 low={} high={} firstTier={} secondTier={}
+    brain={NemesisAI=true,M28Team=2,M28OCloseToUnitCap=cap,GetCurrentUnits=function()return total end}
+    for i=1,nlow do low[i]=unit() firstTier[i]=low[i]end
+    for i=1,nhigh do high[i]=unit()end
+    local team={Allies={unit()}}
+    M28Map.GetClosestPlateauOrZeroAndZoneToPosition=function()return water and 0 or 7,11 end
+    M28Map.tiPondByWaterZone={[11]=9}
+    M28Map.tAllPlateaus={[7]={M28PlateauLandZones={[11]={Subteam={[2]=team}}}}}
+    M28Map.tPondDetails={[9]={PondWZ={[11]={PWZTeam={[2]=team}}}}}
+end
+local stockCalls=0
+local function ConsiderDestroyingLowTechEngineers(u,limit,list,silent)
+    stockCalls=stockCalls+1 return 'stock',limit,list,silent
+end
+""" + population + """
+local function run(limit,list,silent)
+    local result=ConsiderDestroyingLowTechEngineers(unit(),limit,list,silent)
+    assert(silent and result==nil or not silent and result==killed,'return count')
+    return killed
+end
+for _,water in {false,true} do
+    reset(200,60,0,true,water) check(run()==3,'200 engineers and sixty low-tech at cap')
+    reset(199,60,0,true,water) check(run()==0,'199 engineers do not meet population trigger')
+    reset(200,59,0,true,water) check(run()==0,'59 low-tech engineers do not meet population trigger')
+    reset(200,60,0,false,water) check(run()==0,'population trigger requires unit cap pressure')
+    reset(200,60,0,true,water) check(run(1)==1,'one-unit request')
+    reset(150,4,40,false,water) check(run()==3,'forty T3 unlock low-tech cleanup')
+    reset(150,4,39,false,water) check(run()==0,'39 T3 engineers leave low-tech crew intact')
+    reset(100,10,0,false,water) check(run()==0,'empty T3 roster is zero')
+    reset(99,60,40,true,water) check(run()==0,'army population gate')
+    reset(200,60,40,true,water) check(run(nil,nil,true)==3,'silent return')
+    for _,state in {'M28EngPrimaryBuilder','Building','Reclaiming','Capturing','Repairing'} do
+        reset(200,60,0,true,water)
+        for _,u in low do u[state]=true end
+        check(run()==0,'preserve busy worker '..state)
+    end
+    reset(200,60,0,true,water) M28Map.bIsCampaignMap=true
+    for _,u in low do u[M28UnitInfo.refbCampaignTriggerAdded]=true end
+    check(run()==0,'preserve campaign triggers') M28Map.bIsCampaignMap=false
+    reset(200,60,0,true,water) firstTier={} secondTier=low
+    check(run()==3,'T2 fallback')
+end
+""" + ("""
+reset(200,60,0,true,false) brain.NemesisAI=false
+local supplied={unit()}
+local answer,limit,list,silent=ConsiderDestroyingLowTechEngineers(unit(),7,supplied,true)
+check(answer=='stock' and limit==7 and list==supplied and silent and stockCalls==1 and killed==0,'M28 cleanup delegates unchanged')
+""" if layout == hook else ""))
+    shoreline = section(layout / 'M28Engineer.lua', '    local locate = GetBlueprintAndLocationToBuild',
+                        '    -- Keep ordinary production behind the pass.')
+    exercise(prefix + 'shoreline resource map indexing', """
+local function refs(t)return setmetatable(t or {},{__index=function(_,k)return k end})end
+local M28Map=refs({subrefPlateauLandZones='M28PlateauLandZones',subrefPondWaterZones='PondWZ',
+    subrefMexUnbuiltLocations='MexAvailLoc',subrefHydroUnbuiltLocations='HydroAvailLoc',
+    subrefLZOrWZMassStorageLocationsAvailable='MassStorageLocations'})
+local M28Team,M28Overseer={},{}
+local M28Utilities={GetDistanceBetweenPositions=function(a,b)return math.abs(a[1]-b[1])end}
+local categories={}
+local refActionBuildMex,refActionBuildHydro,refActionBuildMassStorage=1,2,14
+local refActionBuildSecondMassStorage,refActionBuildShield=63,29
+local function LandOwner()return true end
+local brain={NemesisAI=true,M28Team=2}
+local pos={0,0,0}
+local unit={GetPosition=function()return pos end}
+local land={10,0,0,pl=7,z=11}
+local sea={20,0,0,wz=13}
+local data={MexAvailLoc={land,sea}}
+local calls=0
+local function GetBlueprintAndLocationToBuild(b,u,action,category,radius,adjacency,origin)
+    calls=calls+1 return 'mex',origin
+end
+function M28Map.GetPlateauAndLandZoneReferenceFromPosition(p)return p.pl or 0,p.z or 0 end
+function M28Map.GetWaterZoneFromPosition(p)return p.wz or 0 end
+M28Map.tiPondByWaterZone={[13]=9}
+M28Map.tAllPlateaus={[7]={M28PlateauLandZones={[11]=data}}}
+M28Map.tPondDetails={[9]={PondWZ={[13]=data}}}
+""" + shoreline + """
+local function find(origin)
+    return GetBlueprintAndLocationToBuild(brain,unit,1,nil,50,nil,origin,nil,nil,nil,nil,data,{})
+end
+local id,p=find()
+check(id=='mex' and p==land and calls==1,'land plateau and zone are distinct keys')
+data.MexAvailLoc={sea}
+id,p=find()
+check(id=='mex' and p==sea and calls==2,'water pond and zone are distinct keys')
+M28Map.tPondDetails[9].PondWZ[13]={}
+id,p=find()
+check(not id and not p and calls==2,'foreign water zone never supplies an origin')
+data.MexAvailLoc={land}
+M28Map.tAllPlateaus[7].M28PlateauLandZones[11]={}
+id,p=find()
+check(not id and not p and calls==2,'foreign land zone never supplies an origin')
+pos.pl=7 pos.z=11
+id,p=find()
+check(id=='mex' and not p and calls==3,'existing navigation cell keeps native search')
+pos.pl=nil pos.z=nil
+id,p=find(land)
+check(id=='mex' and p==land and calls==4,'explicit origin keeps native search')
+""")
     order = engineer.index('    function NemesisTakeWreck(')
     helper = engineer.rfind('    local function lastOrder(worker)', 0, order)
     take = engineer[helper if helper >= 0 else order:engineer.index('\n    end\n', order) + 9]
@@ -228,6 +373,19 @@ check(pick()==rock and not pick(true),'mass only if power is full')
 u.paths=0 props={}
 for i=1,100 do table.insert(props,prop(70,i,0)) end
 check(not pick() and u.paths<=6,'bounded path checks')
+local safety=0
+u.paths=0
+local chosen=Nearby(b,u,50,function()safety=safety+1 return true end)
+check(not chosen and u.paths==6 and safety==6,'exhausted path budget skips unused safety queries')
+local close=prop(52,1,0)
+table.insert(props,close)
+chosen=Nearby(b,u,50,function()safety=safety+1 return true end)
+check(chosen==close,'in-reach reclaim still considered after path budget')
+chosen=Nearby(b,u,50,function(p)return p~=close end)
+check(not chosen,'unsafe in-reach reclaim rejected after path budget')
+u.paths=0 props={prop(60,5,0),prop(61,10,0),prop(62,15,0)}
+chosen=Nearby(b,u,50,function(p)return p.CachePosition[1]~=62 end)
+check(chosen==props[2] and u.paths==2,'score and safety order preserved for reachable candidates')
 """)
 
 controller = (ai / 'NemesisControl.lua').read_text()
@@ -706,6 +864,61 @@ local function reset()
  onDwell=nil dwellTime=0 frontArmy={} frontAllyHook=nil frontQueries=0 frontAllies=0 frontReads=0 sea=false
  launcher.M28BuildTMLTmLstFir=nil
 end
+-- Two silos can overlap whenever candidate scoring yields a tick. Resume
+-- the first after the second finishes so leaked helpers would still refer
+-- to the second launcher's target, visited cells and scoring budget.
+reset() initialValue=0
+local savedWaitTicks=WaitTicks
+local cooperate=true
+WaitTicks=function()if cooperate then coroutine.yield('scoring')end end
+local function industry(x)
+ return {UnitId='industry',visible=true,GetPosition=function()return {x,0,0}end,
+  GetBlueprint=target.GetBlueprint}
+end
+local firstCandidates={}
+for i=1,12 do firstCandidates[i]=industry(200+i*30)end
+firstCandidates[13]=industry(800)
+candidates=firstCandidates
+finalValue=function(p)return p[1]==800 and 45000 or p[1]==900 and 35000 or 1000 end
+local first=coroutine.create(function()launch(launcher)end)
+local ok,why=coroutine.resume(first)
+check(ok and why=='scoring' and launcher.M28BuildMissileTargetChecker,'first silo suspends while holding its own evaluation')
+local second={UnitId='silo',ammo=1,M28BuildSpLnchTr=false,GetAIBrain=launcher.GetAIBrain,
+ GetPosition=launcher.GetPosition,IsUnitState=launcher.IsUnitState}
+cooperate=false candidates={industry(900)}
+launch(second)
+check(launches==1 and second.M28OrdersLastOrders[1][2][1]==900,'second silo independently completes during first scoring wait')
+while coroutine.status(first)~='dead' do
+ ok,why=coroutine.resume(first)
+ check(ok,'first silo resumes without error: '..tostring(why))
+end
+check(launches==2 and launcher.M28OrdersLastOrders[1][2][1]==800 and not launcher.M28BuildMissileTargetChecker,
+ 'resumed silo retains its own candidate scorer and segment cache')
+WaitTicks=savedWaitTicks
+
+-- The selected plateau / zone differs from array slots 1 / 2. Zero is
+-- a legal water plateau, so exercise both land and naval formations.
+local oldFacing=M28UnitInfo.GetUnitFacingAngle
+local oldMass=M28UnitInfo.GetMassCostOfUnits
+local oldZone=M28Map.GetClosestPlateauOrZeroAndZoneToPosition
+M28UnitInfo.GetUnitFacingAngle=function()return 0 end
+M28UnitInfo.GetMassCostOfUnits=function(units)return 25000*table.getn(units)end
+for _,cell in {{4,7},{0,9}} do
+ reset() initialValue=0 finalValue=35000
+ local far,near=industry(100),industry(80)
+ function far:IsUnitState()return false end
+ near.IsUnitState=far.IsUnitState
+ M28Map.GetClosestPlateauOrZeroAndZoneToPosition=function()return cell[1],cell[2] end
+ state.ClosestFB={0,0,0} candidates={far,near}
+ if cell[1]==0 then data.M28TeamEBS=candidates else data.M28TeamELandE=candidates end
+ launch(launcher)
+ check(launches==1 and launcher.M28OrdersLastOrders[1][2][1]==80,
+  'defensive nuke refines selected plateau and zone to nearest formation unit')
+ check(not launcher.M28BuildMissileTargetChecker,'defensive selection releases launcher checker')
+ data.M28TeamELandE={} data.M28TeamEBS={}
+end
+M28UnitInfo.GetUnitFacingAngle=oldFacing M28UnitInfo.GetMassCostOfUnits=oldMass
+M28Map.GetClosestPlateauOrZeroAndZoneToPosition=oldZone
 reset() launch(launcher)
 check(launches==1 and checkSMD and taunts==1 and not launcher.M28BuildMissileTargetChecker,'valuable uncovered conventional shot')
 reset() blocked=true launch(launcher)

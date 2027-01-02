@@ -27,7 +27,7 @@ SECTIONS = {
     'M28Land': ('ZoneCombat', 'Recovery', 'Battery', 'Relief'),
     'M28Building': ('MissileLaunch',),
     'M28Engineer': ('Construction', 'Adjacency', 'Paragon'),
-    'M28Micro': ('DodgeBomb', 'AllIn', 'Tactics'),
+    'M28Micro': ('DodgeBomb', 'DodgeShot', 'AllIn', 'Tactics'),
 }
 
 
@@ -106,6 +106,25 @@ def gunship_overlay(template):
             '    local NavUtils = M28Utilities.NavUtils\n' + body + '\n')
 
 
+def engineer_counts_overlay(template):
+    """Share the corrected inherited engineer limits with the mixed layout."""
+    begin = 'function ConsiderDestroyingLowTechEngineers('
+    after = '\nfunction RecordUnitAsCaptureTarget('
+    if template.count(begin) != 1 or template.count(after) != 1:
+        raise BuildError('M28Engineer population function boundaries changed')
+    first = template.index(begin)
+    last = template.index(after, first)
+    body = template[first:last]
+    if hashlib.sha256(body.encode()).hexdigest() != '9049319b1bbd9c68ed59cd62aac6860cc049e4f4834ead057303780fac8eac21':
+        raise BuildError('M28Engineer inherited population function changed')
+    signature, remainder = body.split('\n', 1)
+    return ('-- Generated shared engineer population correction.\n'
+            'local inheritedEngineerCleanup = ConsiderDestroyingLowTechEngineers\n' + signature + '\n'
+            '    if not oJustBuilt.GetAIBrain or not oJustBuilt:GetAIBrain().NemesisAI then\n'
+            '        return inheritedEngineerCleanup(oJustBuilt, iOptionalMaxNumberToKill, toOptionalEngineersToConsderKilling, bDontReturnNumberKilled)\n'
+            '    end\n' + remainder + '\n')
+
+
 def render(source=SOURCE, parts=PARTS):
     """Return the exact emitted files after checking the entire insertion contract."""
     files = regular_files(source)
@@ -126,6 +145,11 @@ def render(source=SOURCE, parts=PARTS):
             if overlay.count(marker) != 1:
                 raise BuildError('M28Air needs exactly one scoped gunship marker')
             overlay = overlay.replace(marker, gunship_overlay((source / target).read_text()))
+        if hook.stem == 'M28Engineer':
+            marker = '-- @NEMESIS ENGINEER_COUNTS'
+            if overlay.count(marker) != 1:
+                raise BuildError('M28Engineer needs exactly one population marker')
+            overlay = overlay.replace(marker, engineer_counts_overlay((source / target).read_text()))
         if not overlay.strip():
             raise BuildError(f'Empty policy in {hook}')
         outputs[hook] = overlay

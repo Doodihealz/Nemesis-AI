@@ -31,7 +31,7 @@ local refbPrimaryBuilder,refiAssignedAction,refiLastReclaimTargetValue='primary'
 local reftUnitsReclaimingUs,reftUnitsWeAreReclaiming='claim','targets'
 local refiPlateauAndZoneTravelingBeforeTempReclaimOrder='travel'
 local refActionReclaimArea,refActionBuildMex='reclaim','mex'
-local now,brain,state,props,issued,tracked,spares,owner,exposed,nuked,reports,allocated,attempts
+local now,brain,state,props,issued,tracked,spares,owner,exposed,nuked,reports,allocated,attempts,threatQueries,pathQueries
 function GetGameTimeSeconds()return now end
 function EntityCategoryContains(cat,id)return cat==groundEngineers and id=='engineer' end
 function Rect(a,b,c,d)return {a,b,c,d}end
@@ -39,7 +39,7 @@ function GetReclaimablesInRect()return props end
 local ScenarioInfo={}
 local function LandOwner()return owner and brain end
 local function LandDuel()return false end
-local function NemesisBuilderExposed(_,p)return exposed[p[1]] end
+local function NemesisBuilderExposed(_,p)threatQueries=threatQueries+1 return exposed[p[1]] end
 local M28Conditions={IsLocationInPlayableArea=function(p)return not p.outside end,
     IsTargetNearActiveNukeTarget=function(p)return nuked[p[1]] end}
 local function unit(x)
@@ -53,7 +53,7 @@ local function unit(x)
     function u:IsUnitState(key)return self[key] end
     function u:GetCommandQueue()return self.commands or {}end
     function u:GetFocusUnit()return self.focus end
-    function u:CanPathTo(p)return self.path and not p.isolated end
+    function u:CanPathTo(p)pathQueries=pathQueries+1 return self.path and not p.isolated end
     return u
 end
 local function prop(x,mass,energy)
@@ -83,7 +83,7 @@ function ConsiderLandOrWaterZoneEngineerAssignment(_,s)
 end
 local function reset()
     now=300;state={};props={};issued={};tracked=0;spares={};owner=true;exposed={};nuked={}
-    reports=0;allocated=0;attempts=0
+    reports=0;allocated=0;attempts=0;threatQueries=0;pathQueries=0
     brain={NemesisAI=true,M28Team=1,mass=0.4,energy=0.4}
     function brain:GetEconomyStoredRatio(key)return key=='MASS' and self.mass or self.energy end
     function brain:GetArmyStat()return {Value=self.harvest or 0} end
@@ -177,6 +177,21 @@ reset();u=unit();local mass,power=prop(20,1000,0),prop(18,0,100)
 test(attempt({mass,power},true) and issued[1][2]==power,'energy job chooses energy reclaim')
 reset();u=unit();p=prop(20);p[M28Map.refbUnreachableReclaim]=true
 test(not attempt({p}),'shared unreachable prop respected')
+reset();u=unit();u.path=false
+local blocked={}
+for i=1,100 do table.insert(blocked,prop(20+i*0.01,i))end
+local result=attempt(blocked)
+test(not result and table.getn(issued)==0,'unreachable stress leaves worker free')
+test(pathQueries==6 and threatQueries==13,'unreachable stress bounds paths and avoids unused threat queries')
+local inReach=prop(3,1)
+table.insert(blocked,inReach)
+result=attempt(blocked)
+test(result and issued[1][2]==inReach,'in-reach reclaim survives exhausted walk budget')
+reset();u=unit();u.path=false;blocked={}
+for i=1,100 do table.insert(blocked,prop(20+i*0.01,i))end
+inReach=prop(3,1);exposed[3]=true;table.insert(blocked,inReach)
+result=attempt(blocked)
+test(not result and table.getn(issued)==0,'unsafe in-reach reclaim rejected after exhausted walk budget')
 
 for _,field in {'Human','M28Easy','NemesisFallback'} do
     reset();u=unit();brain[field]=true

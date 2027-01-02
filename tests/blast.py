@@ -118,6 +118,51 @@ world={visible,hidden} reads=0
 ok,value=pcall(score,GetDamageFromBomb,30000)
 check(ok and value==900 and reads==0,'hidden neighboring enemy cannot increase visible target score')
 
+-- Count the actual brain calls, including a shield search for each scored
+-- victim if the batch path regresses. No ally penalty in this fixture.
+do
+ local query,queries=brain.GetUnitsAroundPoint,0
+ function brain:GetUnitsAroundPoint(...)
+  queries=queries+1
+  return query(self,unpack(arg))
+ end
+ local blocks={}
+ for i=1,96 do
+  local u=unit('block',100,{STRUCTURE=true,TECH2=true})
+  u.pos={math.mod(i,9)-4,0,math.mod(i,7)-3}
+  blocks[i]=u
+ end
+ world=blocks
+ local function value(x,shieldFactor,cumulative)
+  return GetDamageFromBomb(brain,{x,0,0},12,2500,nil,nil,cumulative,nil,nil,nil,nil,shieldFactor)
+ end
+ for x=-4,4 do check(value(x)==9600,'dense unshielded arithmetic') end
+ print('Nine dense blast scores, spatial queries',queries)
+ check(queries==18,'one target query and one shield search per dense blast')
+ -- The combined search area contains this very large shield. It must
+ -- still pass the original 46-unit search around each individual victim.
+ local dome=unit('dome',500,{STRUCTURE=true,SHIELD=true})
+ bp.dome.Defense={Shield={ShieldSize=120}}
+ dome.MyShield={health=5000,max=5000} dome.pos={46,0,0}
+ world={blocks[1],blocks[2],blocks[3],blocks[4],dome}
+ for i=1,4 do blocks[i].pos={1-i,0,0} end
+ check(value(0,0)==300,'per-target range cutoff, including the 46 boundary')
+ blocks[4].M28BuildShieldsCoveringUnit={dome}
+ check(value(0,0)==200,'recorded larger dome beyond local search')
+ dome.visible=false reads=0
+ check(value(0,0)==400 and reads==0,'no hidden shield read or stale coverage after sight loss')
+ dome.visible=true dome.pos={42,0,0} dome.MyShield.health=1200
+ check(value(0,0,true)==400,'deduplicate recorded and nearby coverage')
+ local second=unit('secondDome',500,{MOBILE=true,LAND=true,SHIELD=true})
+ bp.secondDome.Defense=bp.dome.Defense
+ second.MyShield={health=1200,max=5000} second.pos={40,0,0}
+ world[6]=second
+ check(value(0,0,true)==0 and value(0,0,false)==400,'mobile and fixed cumulative shield semantics')
+ second.MyShield.health=0
+ check(value(0,0,true)==400,'dropped shield charge refreshed between decisions')
+ brain.GetUnitsAroundPoint=query
+ world={visible}
+end
 -- A recorded shield handle is evidence to inspect visibility, not its charge.
 local shield=unit('shield',500,{STRUCTURE=true,SHIELD=true,TECH2=true})
 bp.shield.Defense={Shield={ShieldSize=30}}

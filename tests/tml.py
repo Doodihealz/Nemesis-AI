@@ -124,6 +124,12 @@ u=unit('freshRecheck',300) u[refbRecheckTMLAndTMDWhenConstructedByTeam]=nil
 check('fresh missing recheck table',{u},'freshRecheck',300)
 u=unit('firedRecheck',300) u[refbRecheckTMLAndTMDWhenConstructedByTeam]=nil u[refiTMLShotsFired]=2
 check('fired missing recheck table',{u},'firedRecheck',300)
+u=unit('pastShot',300) u[refiTMLShotsFired]=1 u[refiTimeOfLastLaunch]=90
+check('timestamp history without hit count',{u},'pastShot',300)
+u=unit('excessShots',300) u[refiTMLShotsFired]=3 u[refiTimeOfLastLaunch]=90
+check('historical missing hit count discounts misses',{u},'excessShots',150)
+u=unit('manyMisses',300) u[refiTMLShotsFired]=4 u[refiTimeOfLastLaunch]=90
+check('historical misses fall below firing floor',{u},'none',120)
 u=unit('newCliffKey',300) u.cliff={}
 check('new cliff key initialises',{u},'newCliffKey',300)
 u=unit('cliffBlocked',1000) u.cliff={} u.pos.blocked=true
@@ -177,9 +183,87 @@ check('fresh commander without a track',{},'none',0)
 print('Passed',total,'tactical missile targeting scenarios')
 '''
 
+LIFECYCLE = r"""
+-- Exercise the complete controller as well as the shortlist. TML selection
+-- itself does not yield; cooldown and no-target waits must release its flag.
+function import()return NemesisIntel end
+M28Profiler={FunctionProfiler=function()end}
+M28Map.iMapSize=1024 M28Map.refbGetTMLBattery='battery'
+M28UnitInfo.refCategoryTML=64 M28UnitInfo.refiLastWeaponEvent='M28LastWep'
+M28UnitInfo.GetLauncherAOEStrikeDamageMinAndMaxRange=function()return 2,6000,25,256 end
+M28UnitInfo.GetMissileCount=function(u)return u.ammo end
+M28UnitInfo.SetUnitMissileAutoBuildStatus=function()end
+M28UnitInfo.PauseOrUnpauseUnitWithoutTracking=function()end
+M28Conditions.HaveLowPower=function()return true end
+ScenarioInfo={Options={}}
+refbSpecialLauncherTargeting='M28BuildSpLnchTr' refbActiveMissileChecker='M28BuildMissileTargetChecker'
+refiTimeLastFiredMissile='M28BuildTMLTmLstFir' refbPausedAsNoTargets='M28BuildPausNoT'
+local now=100
+function GetGameTimeSeconds()return now end
+local fired,retries,waitHook=0,0,nil
+M28Orders={IssueTrackedTMLMissileLaunch=function()fired=fired+1 end,
+ IssueTrackedClearCommands=function()end}
+function ForkThread()retries=retries+1 end
+function WaitSeconds(delay)
+ now=now+math.max(delay,0.1)
+ if waitHook then waitHook(delay)end
+end
+__CONTROLLER__
+__DELAYED__
+ConsiderLaunchingMissile=NemesisConsiderLaunchingMissile
+local launchUnit
+local function prepare()
+ now=100 fired=0 retries=0 waitHook=nil
+ M28Team.tTeamData[1][M28Team.reftEnemyACUs]={} M28Utilities.bFAFActive=false defenses={}
+ aiBrain.M28Team=1
+ function aiBrain:GetArmyIndex()return 1 end
+ function aiBrain:GetUnitsAroundPoint()return {} end
+ launchUnit=unit('launcher',0) launchUnit.flags=96 launchUnit.ammo=1
+ launchUnit.pos={0,0,0} launchUnit.M28BuildSpLnchTr=false
+ function launchUnit:GetAIBrain()return aiBrain end
+ function launchUnit:GetTacticalSiloAmmoCount()return self.ammo end
+ local target=unit('lifecycleTarget',300)
+ launchUnit[reftUnprotectedUnitTargetsForThisTML]={target}
+ return target
+end
+local lifecycleChecks=0
+local function lifecycle(ok,reason)assert(ok,reason) lifecycleChecks=lifecycleChecks+1 end
+prepare() ConsiderLaunchingMissile(launchUnit)
+lifecycle(fired==1 and not launchUnit.M28BuildMissileTargetChecker,'accepted tactical shot clears checker')
+prepare() launchUnit[reftUnprotectedUnitTargetsForThisTML]={}
+waitHook=function(delay)lifecycle(not launchUnit.M28BuildMissileTargetChecker,'no-target wait starts after checker release')end
+ConsiderLaunchingMissile(launchUnit)
+lifecycle(fired==0 and retries==1 and not launchUnit.M28BuildMissileTargetChecker,'no target schedules fresh selection without retaining checker')
+local target=prepare() launchUnit.M28BuildTMLTmLstFir=95
+waitHook=function(delay)
+ lifecycle(not launchUnit.M28BuildMissileTargetChecker,'cooldown wait starts before claiming checker')
+ target.hidden=true
+end
+ConsiderLaunchingMissile(launchUnit)
+lifecycle(fired==0 and retries==1 and not launchUnit.M28BuildMissileTargetChecker,'lost visual contact during cooldown prevents stale launch')
+prepare() launchUnit.M28BuildTMLTmLstFir=95
+waitHook=function(delay)launchUnit.Dead=true end
+ConsiderLaunchingMissile(launchUnit)
+lifecycle(fired==0 and not launchUnit.M28BuildMissileTargetChecker,'destroyed launcher during cooldown is not resumed')
+prepare() launchUnit.M28BuildTMLTmLstFir=95
+waitHook=function(delay)launchUnit.ammo=0 end
+ConsiderLaunchingMissile(launchUnit)
+lifecycle(fired==0 and not launchUnit.M28BuildMissileTargetChecker,'empty launcher during cooldown is not resumed')
+print('Passed',lifecycleChecks,'tactical launcher lifecycle checks')
+"""
+
 for layout in ('lua/AI', 'hook/mods/m28-variant/lua/AI'):
     source = (mod / layout / 'M28Building.lua').read_text()
     start = source.index('--DEALING WITH TML')
     stop = source.index('else --SML - work out', start)
     program = FIXTURES.replace('__PRODUCTION__', source[start:stop]) + CASES
-    subprocess.run([os.environ['VM'], '/dev/stdin'], input=program, text=True, check=True)
+
+    full_start = source.index('-- Generated from the Nemesis fork of M28AI v326')
+    full_end = source.index('-- Filter only the launcher', full_start)
+    inherited = (mod / 'lua/AI/M28Building.lua').read_text()
+    delayed_start = inherited.index('function DelayedConsiderLaunchingMissile(')
+    delayed_end = inherited.index('function AreUnitsAdjacent(', delayed_start)
+    lifecycle = LIFECYCLE.replace('__CONTROLLER__', source[full_start:full_end]).replace(
+        '__DELAYED__', inherited[delayed_start:delayed_end])
+    subprocess.run([os.environ['VM'], '/dev/stdin'], input=program + lifecycle,
+                   text=True, check=True, timeout=20)

@@ -380,11 +380,12 @@ do
             if source.BeenDestroyed and source:BeenDestroyed() then return end
             source = source.Launcher or source.unit or (source.GetLauncher and source:GetLauncher())
         end
+        -- Reject ordinary gunfire before the observer's visibility query.
+        local kind=weaponKind(source)
+        if not kind or (kind=='nuclear' and not EntityCategoryContains(categories.STRUCTURE,source.UnitId)) then return end
         if unit:BeenDestroyed() then return end
         local brain=unit:GetAIBrain()
         if brain and brain.NemesisAI and Strategy.BatteryContact(brain, source) then
-            local kind=weaponKind(source)
-            if not kind or (kind=='nuclear' and not EntityCategoryContains(categories.STRUCTURE,source.UnitId)) then return end
             local commander = EntityCategoryContains(categories.COMMAND,unit.UnitId)
             if commander and kind == 'gun' and not unit.Dead and not source.Dead and not source:BeenDestroyed()
                 and IsEnemy(brain:GetArmyIndex(),source:GetArmy()) then

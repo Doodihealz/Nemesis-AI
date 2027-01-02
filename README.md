@@ -4,6 +4,24 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Targeting and engineer fixes in v458
+
+Two silos could overwrite each other's targeting helpers during a wait. Each launcher now keeps its calculations local. In an interleaved test, both launchers fired at their own targets, up from one of two. Defensive strikes now use the selected plateau and zone to refine their aim, including over water.
+
+Nemesis checks the defender's shield and orders when deciding whether to dodge. Fighters use blueprint threat estimates for radar-only contacts and need sight to inspect cargo or current health. At high unit counts, engineer retirement now compares the local low-tech headcount with 60. The old comparison could retire engineers below that threshold. Standalone Nemesis keeps the selected order interval as armies grow. Mixed games retain the host scheduler.
+
+| Controlled measurement | v457 | v458 |
+|---|---:|---:|
+| Spatial queries to pick an aim point against 99 visible generators and a shield, Remastered engine | 1,578 | 111 |
+| Spatial queries for nine scores with 96 targets, FA Lua fixture | 873 | 18 |
+| Bomber blueprint lookups to assign 128 aircraft to one target | 8,256 | 128 |
+| Threat queries for 100 unreachable reclaim candidates | 201 | 13 |
+| Visibility checks in the artillery detector for 10,000 ordinary hits | 10,000 | 0 |
+
+A blast score shares one shield search across nearby victims and still checks coverage at each victim. Four paired engine scenarios tested a bare base, a fixed shield, overlapping defenses with nearby friendly units, and an unseen base. All aim points and scores matched, including zero for unseen targets. The counts above measure individual operations. They do not measure overall game speed.
+
+Five matched ten-minute openings against M28 AIx Rush on Valley Passage and Icelands finished cleanly. Three tied on the recorded economy and combat totals. Across all five, enemy mass destroyed increased 3.7% and own mass lost decreased 1.6%. Two additional Valley Passage pairs produced the same scout land-zone errors on both builds and were excluded. These short runs cannot establish a win rate.
+
 ## Isolated Aeon engineers in v457
 
 On Icelands, a spare T1 engineer needed 12 seconds to start helping its air factory. The old assist allowed ten. In the original opening, v456 sent the engineer at 11:15 and it did no observed work on that order. In v457 it left at 9:35, began assisting at 9:47 and helped for five observed seconds.

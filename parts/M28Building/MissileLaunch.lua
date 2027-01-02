@@ -565,10 +565,10 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                             local iPositionsConsideredThisTick = 0
                             local iAbortThreshold = 60000
 
-                            function GetNukeSegmentsFromPosition(tPosition)
+                            local function GetNukeSegmentsFromPosition(tPosition)
                                 return math.ceil(tPosition[1] / iNukeSegmentSize), math.ceil(tPosition[3] / iNukeSegmentSize)
                             end
-                            function RecordHaveConsideredNukeLocation(tPosition, bConsideredBestAOETarget)
+                            local function RecordHaveConsideredNukeLocation(tPosition, bConsideredBestAOETarget)
                                 iCurNukeSegmentX, iCurNukeSegmentZ = GetNukeSegmentsFromPosition(tPosition)
                                 if not(tiNukeSegmentsConsidered[iCurNukeSegmentX]) then tiNukeSegmentsConsidered[iCurNukeSegmentX] = {} end
                                 tiNukeSegmentsConsidered[iCurNukeSegmentX][iCurNukeSegmentZ] = true
@@ -696,7 +696,7 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                     end
                                 end
                             end
-                            function ConsiderPotentialNukeLocation(tLocationToConsiderNuke, bOverrideCheckForSMD, iOptionalMobileOverrideFactor)
+                            local function ConsiderPotentialNukeLocation(tLocationToConsiderNuke, bOverrideCheckForSMD, iOptionalMobileOverrideFactor)
                                 iCurNukeSegmentX, iCurNukeSegmentZ = GetNukeSegmentsFromPosition(tLocationToConsiderNuke)
                                 if not(tiNukeSegmentsConsidered[iCurNukeSegmentX] and tiNukeSegmentsConsidered[iCurNukeSegmentX][iCurNukeSegmentZ]) then
                                     if HaventRecentlyNukedLocation(tLocationToConsiderNuke) then --, not(bOverrideCheckForSMD)) then
@@ -751,7 +751,7 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                 end
                             end
 
-                            function ConsiderTableOfPotentialTargets(tEnemyUnitsOfInterest, bOverrideCheckForSMD, iOptionalMobileOverrideFactor)
+                            local function ConsiderTableOfPotentialTargets(tEnemyUnitsOfInterest, bOverrideCheckForSMD, iOptionalMobileOverrideFactor)
                                 if M28Utilities.IsTableEmpty(tEnemyUnitsOfInterest) == false then
                                     for iUnit, oUnit in tEnemyUnitsOfInterest do
                                         if NemesisIntel.Visible(aiBrain,oUnit) then
@@ -894,7 +894,7 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                             end --Increased vs M27 as will only apuse if no target
 
 
-                            function ChangeTargetToClosestUnitToLauncher(tUnitsToConsider, iOptionalLeadingDistanceBaseAdjust)
+                            local function ChangeTargetToClosestUnitToLauncher(tUnitsToConsider, iOptionalLeadingDistanceBaseAdjust)
                                 local iClosestEnemyDist = 100000
                                 local oClosestEnemyUnit
                                 local iCurEnemyDist
@@ -931,10 +931,12 @@ local function NemesisConsiderLaunchingMissile(oLauncher, oOptionalWeapon)
                                 end
                             end
 
-                            if tTarget and iBestTargetValue <= iBestValueOfDefensiveNuke and M28Utilities.IsTableEmpty(toClosestEnemyUntisByPlateauAndZone) == false and M28Utilities.IsTableEmpty(toClosestEnemyUntisByPlateauAndZone[toClosestEnemyUntisByPlateauAndZone[1]][toClosestEnemyUntisByPlateauAndZone[2]]) == false then
+                            local defensivePlateau=toClosestEnemyUntisByPlateauAndZone[iDefensiveNukePlateauAndZone[1]]
+                            local defensiveUnits=defensivePlateau and defensivePlateau[iDefensiveNukePlateauAndZone[2]]
+                            if tTarget and iBestTargetValue <= iBestValueOfDefensiveNuke and not M28Utilities.IsTableEmpty(defensiveUnits) then
                                 if bDebugMessages == true then LOG(sFunctionRef..': Will launch a defensive nuke, positio before adjust='..repru(tTarget)) end
                                 --Doing a defensive nuke so target the enemy unit nearest us, and adjust slightly for its facing direction
-                                ChangeTargetToClosestUnitToLauncher(toClosestEnemyUntisByPlateauAndZone[toClosestEnemyUntisByPlateauAndZone[1]][toClosestEnemyUntisByPlateauAndZone[2]])
+                                ChangeTargetToClosestUnitToLauncher(defensiveUnits)
                             elseif M28Utilities.IsTableEmpty(tTarget) == false then
                                 --Still check if significant threat is made of mobile units
 

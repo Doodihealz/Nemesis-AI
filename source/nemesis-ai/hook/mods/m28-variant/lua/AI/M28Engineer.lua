@@ -1,3 +1,4 @@
+-- @NEMESIS ENGINEER_COUNTS
 -- @NEMESIS PART Construction
 -- @NEMESIS PART Adjacency
 -- @NEMESIS PART Paragon

@@ -7,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from assemble import AI, HOOKS, MODULES, PARTS, POLICY, ROOT, SECTIONS, SOURCE, check_source, gunship_overlay
+from assemble import AI, HOOKS, MODULES, PARTS, POLICY, ROOT, SECTIONS, SOURCE, check_source, engineer_counts_overlay, gunship_overlay
 
 FUNCTION = re.compile(r'(?:function\s+([.:\w]+)\s*\(|(\w+)\s*=\s*function\s*\()')
 MEMBER = re.compile(r'\b(\w+)\.(Nemesis\w+)')
@@ -33,15 +33,21 @@ def mapped_lines(folder, path):
 
     def expand(file):
         for line_no, line in enumerate(file.read_text().splitlines(), start=1):
-            if line == '-- @NEMESIS GUNZONE':
+            if line in ('-- @NEMESIS GUNZONE', '-- @NEMESIS ENGINEER_COUNTS'):
                 # Equal lines retain their exact inherited location. The few
                 # generated/replaced lines belong to this generation directive.
                 parent = SOURCE / AI / file.name
                 template = parent.read_text()
-                begin = template.index('function ManageGunships(iTeam, iAirSubteam)\n')
-                end = template.index('\nfunction UpdateScoutingShortlist(iTeam)\n', begin)
+                if line == '-- @NEMESIS GUNZONE':
+                    begin = template.index('function ManageGunships(iTeam, iAirSubteam)\n')
+                    end = template.index('\nfunction UpdateScoutingShortlist(iTeam)\n', begin)
+                    emit = gunship_overlay
+                else:
+                    begin = template.index('function ConsiderDestroyingLowTechEngineers(')
+                    end = template.index('\nfunction RecordUnitAsCaptureTarget(', begin)
+                    emit = engineer_counts_overlay
                 original = template[begin:end].splitlines()
-                generated = (gunship_overlay(template) + '\n').splitlines()
+                generated = (emit(template) + '\n').splitlines()
                 marker = (file.relative_to(ROOT).as_posix(), line_no)
                 locations = [marker] * len(generated)
                 parent_name = parent.relative_to(ROOT).as_posix()
@@ -61,7 +67,7 @@ def mapped_lines(folder, path):
         append(source, 1, prefix.count('\n'))
         if not prefix.endswith('\n'):
             # Both ranges share a line where a legacy file ends without a newline.
-            yield path, len(owners)+1, len(owners)+1, source.relative_to(ROOT), len(owners)+1
+            yield path, len(owners)+1, len(owners)+1, source.relative_to(ROOT).as_posix(), len(owners)+1
         expand(SOURCE / HOOKS / path.name)
     else:
         expand(source)

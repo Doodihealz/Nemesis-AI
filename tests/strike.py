@@ -146,6 +146,33 @@ strike(wing,{t},1,false,false)
 check(t.assigned==200,'baseline incompatible weapon still receives ground strike assignment')
 '''
 fixed=r'''
+do
+ reset()
+ local big,group,reads=unit('target',250,25600),{},0
+ for i=1,128 do
+  local u=unit('bomber',i)
+  function u:GetBlueprint()reads=reads+1 return self.bp end
+  group[i]=u
+ end
+ strike(group,{big},1,false,false)
+ print('128 aircraft, bomber blueprint lookups',reads,'accepted',assigned)
+ check(assigned==128 and not group[1] and big.assigned==25600,'dense wing reserves only accepted damage')
+ check(reads==128,'one weapon lookup per bomber for a single target')
+ reset()
+ local far,near,tie,rejected=unit('bomber',60),unit('bomber',48),unit('bomber',52),unit('bomber',49)
+ rejected.reject=true
+ group={far,near,rejected,tie}
+ strike(group,{unit('target',50,200)},1,false,false)
+ check(assigned==1 and near.q and not tie.q and group[1]==far and group[2]==rejected and group[3]==tie and not group[4],
+       'stable distance ties, rejected closer bomber and original unused wing order')
+ reset()
+ local close,blocked,backup=unit('bomber',5),unit('bomber',4),unit('bomber',3)
+ blocked.bp.Weapon[1].FireTargetLayerCapsTable.Air='Air'
+ group={close,blocked,backup}
+ strike(group,{unit('target',5,400)},1,false,false)
+ check(assigned==2 and group[1]==blocked and not group[2] and backup.q,'incompatible bomber remains available')
+end
+
 reset() local b=unit('bomber') local t=unit('target',20,100) local wing={b}
 strike(wing,{t},1,false,false)
 check(not wing[1] and t.assigned==200 and attacks==1,'accepted compatible bomber strike retains standard accounting')

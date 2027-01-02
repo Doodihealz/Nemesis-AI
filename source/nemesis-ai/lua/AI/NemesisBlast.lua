@@ -13,7 +13,8 @@ function Bind(M28Utilities,M28UnitInfo,M28Map,M28Team,M28Building,M28Overseer,M2
     end
     -- Fixed structure coverage may include much larger domes than the normal
     -- local search. Merge known handles, but refresh only visible generators.
-    local function IsTargetUnderShield(brain,target,threshold,unused,ignoreMobile,partComplete,cumulative)
+    local shieldRange = 46
+    local function IsTargetUnderShield(brain,target,threshold,unused,ignoreMobile,partComplete,cumulative,nearby)
         local candidates,seen={},{}
         local function add(unit)
             if unit and not seen[unit] and Visible(brain,unit) then
@@ -21,11 +22,21 @@ function Bind(M28Utilities,M28UnitInfo,M28Map,M28Team,M28Building,M28Overseer,M2
             end
         end
         for _,unit in target[M28Building.reftoShieldsProvidingCoverage] or {} do add(unit) end
-        local category=M28UnitInfo.refCategoryFixedShield
-        if not ignoreMobile then category=category+M28UnitInfo.refCategoryMobileLandShield end
         local point=target:GetPosition()
-        for _,unit in brain:GetUnitsAroundPoint(category,point,46,'Enemy') do
-            if unit~=target or not EntityCategoryContains(M28UnitInfo.refCategoryStructure,target.UnitId) then add(unit) end
+        if nearby then
+            -- The broad search is a superset. Recorded coverage above
+            -- still applies even if a large generator is farther away.
+            for _,entry in nearby do
+                local unit=entry.unit
+                if (unit~=target or not EntityCategoryContains(M28UnitInfo.refCategoryStructure,target.UnitId))
+                    and M28Utilities.GetDistanceBetweenPositions(entry.pos,point)<=shieldRange then add(unit) end
+            end
+        else
+            local category=M28UnitInfo.refCategoryFixedShield
+            if not ignoreMobile then category=category+M28UnitInfo.refCategoryMobileLandShield end
+            for _,unit in brain:GetUnitsAroundPoint(category,point,shieldRange,'Enemy') do
+                if unit~=target or not EntityCategoryContains(M28UnitInfo.refCategoryStructure,target.UnitId) then add(unit) end
+            end
         end
         local total=0
         for _,unit in candidates do
@@ -169,6 +180,17 @@ local function Damage(aiBrain, tBaseLocation, iAOE, iDamage, iFriendlyUnitDamage
     end
     if bDebugMessages == true then LOG(sFunctionRef..': Is table of enemies in range empty='..tostring(M28Utilities.IsTableEmpty(tEnemiesInRange))..'; tBaselocation='..repru(tBaseLocation)) end
     if M28Utilities.IsTableEmpty(tEnemiesInRange) == false then
+        -- Every victim is inside the blast radius. One expanded search
+        -- covers all their local shield queries. Keep this snapshot local
+        -- to one synchronous score, never across teams, ticks or shots.
+        local nearby
+        if bCheckForShields and table.getn(tEnemiesInRange) >= 4 and iAOE <= shieldRange then
+            nearby = {}
+            local shields = M28UnitInfo.refCategoryFixedShield + M28UnitInfo.refCategoryMobileLandShield
+            for _,unit in aiBrain:GetUnitsAroundPoint(shields,tBaseLocation,iAOE+shieldRange,'Enemy') do
+                if Visible(aiBrain,unit) then table.insert(nearby,{unit=unit,pos=unit:GetPosition()}) end
+            end
+        end
         local iShieldThreshold = math.max(iDamage * 0.9, iDamage - 500)
         local iCurDist
         local iMobileDamageDistThreshold = iAOE * 0.75
@@ -242,7 +264,7 @@ local function Damage(aiBrain, tBaseLocation, iAOE, iDamage, iFriendlyUnitDamage
                 if iCurDist <= iAOE then
                     --Is the unit shielded by more than 90% of our damage?
                     --IsTargetUnderShield(aiBrain, oTarget, iIgnoreShieldsWithLessThanThisCurHealth, bReturnShieldHealthInstead, bIgnoreMobileShields, bTreatPartCompleteAsComplete, bCumulativeShieldHealth)
-                    if bCheckForShields and IsTargetUnderShield(aiBrain, oUnit, iShieldThreshold, false, false, nil, bCumulativeShieldHealthCheck) then iMassFactor = (iOptionalShieldReductionFactor or 0) end
+                    if bCheckForShields and IsTargetUnderShield(aiBrain, oUnit, iShieldThreshold, false, false, nil, bCumulativeShieldHealthCheck, nearby) then iMassFactor = (iOptionalShieldReductionFactor or 0) end
                     if bDebugMessages == true then LOG(sFunctionRef..': Mass factor after considering if under shield='..iMassFactor..'; iOptionalShieldReductionFactor='..(iOptionalShieldReductionFactor or 'nil')..'; Is target under shield='..tostring(IsTargetUnderShield(aiBrain, oUnit, iShieldThreshold, false, false, nil, bCumulativeShieldHealthCheck))) end
                     if iMassFactor > 0 then
                         if bCheckForShields then

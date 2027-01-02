@@ -25,6 +25,7 @@ function Nearby(brain, unit, radius, available, energyOnly)
             local score = amount / (6 + math.max(0, math.sqrt(d)-reach))
             if score > value and d <= radius*radius
                 and (not area or (p[1]>area[1] and p[1]<area[3] and p[3]>area[2] and p[3]<area[4]))
+                and (d <= reach*reach or checks < 6)
                 and available(prop,p) then
                 if d <= reach*reach then
                     best,value = prop,score

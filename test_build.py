@@ -72,6 +72,16 @@ class LayoutTests(unittest.TestCase):
                     self.assertEqual(rendered[folder / (module + '.lua')].count('-- probe ' + name), 1)
 
 
+    def test_engineer_population_parent_drift(self):
+        path = self.source / build.AI / 'M28Engineer.lua'
+        path.write_text(path.read_text().replace('iT1AndT2EngineersInZone >= 60', 'iT1AndT2EngineersInZone > 60'))
+        self.reject('inherited population function changed')
+
+    def test_missing_population_marker(self):
+        path = self.source / build.HOOKS / 'M28Engineer.lua'
+        path.write_text(path.read_text().replace('-- @NEMESIS ENGINEER_COUNTS', ''))
+        self.reject('exactly one population marker')
+
     def test_gunship_parent_drift(self):
         path = self.source / build.AI / 'M28Air.lua'
         path.write_text(path.read_text().replace('function ManageGunships(iTeam, iAirSubteam)',

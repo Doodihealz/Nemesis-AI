@@ -22081,9 +22081,9 @@ function ConsiderDestroyingLowTechEngineers(oJustBuilt, iOptionalMaxNumberToKill
                         local iT1AndT2EngineersInZone = table.getn(tT1AndT2EngineersInZone)
                         if iT1AndT2EngineersInZone >= 10 or (iCurEngineers >= 150 and iT1AndT2EngineersInZone >= 4) then
                             local tT3EngineersInZone = EntityCategoryFilterDown(M28UnitInfo.refCategoryEngineer * categories.TECH3, tLZOrWZTeamData[M28Map.subreftoLZOrWZAlliedUnits])
-                            local iT3EngineersInZone
+                            local iT3EngineersInZone = 0
                             if M28Utilities.IsTableEmpty(tT3EngineersInZone) == false then iT3EngineersInZone = table.getn(tT3EngineersInZone) end
-                            if (iCurEngineers >= 200 and tT1AndT2EngineersInZone >= 60 and aiBrain[M28Overseer.refbCloseToUnitCap]) or iT3EngineersInZone >= 40 then
+                            if (iCurEngineers >= 200 and iT1AndT2EngineersInZone >= 60 and aiBrain[M28Overseer.refbCloseToUnitCap]) or iT3EngineersInZone >= 40 then
                                 local iMaxToKill = (iOptionalMaxNumberToKill or 3)
                                 --Ctrl-K up to 3 engineers
                                 local tT1Engineers = EntityCategoryFilterDown(categories.TECH1, tT1AndT2EngineersInZone)

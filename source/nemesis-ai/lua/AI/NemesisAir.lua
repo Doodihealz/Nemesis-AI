@@ -111,6 +111,16 @@ local function AssignAirAATargets(tAvailableAirAA, tEnemyTargets, iTeam, iAirSub
         M28Profiler.FunctionProfiler(sFunctionRef, M28Profiler.refProfilerEnd)
         return
     end
+    -- Radar identifies the blueprint, not current hull or transported units.
+    -- Cache each contact's permitted strength for this assignment pass only.
+    local threat, visual = {}, {}
+    local function EnemyThreat(target)
+        if threat[target] == nil then
+            visual[target] = Contact(observer, target, true)
+            threat[target] = M28UnitInfo.GetAirThreatLevel({target}, true, true, false, true, true, true, not visual[target])
+        end
+        return threat[target]
+    end
     local tStartPoint = {M28Team.tAirSubteamData[iAirSubteam][M28Team.reftAirAsfSupportPoint][1], M28Team.tAirSubteamData[iAirSubteam][M28Team.reftAirAsfSupportPoint][2], M28Team.tAirSubteamData[iAirSubteam][M28Team.reftAirAsfSupportPoint][3]}
 
     --Copy of M28Utiliteis function (for speed)
@@ -249,7 +259,7 @@ local function AssignAirAATargets(tAvailableAirAA, tEnemyTargets, iTeam, iAirSub
     if tPriorityEnemyTargets then
         for iEnemyUnit, oEnemyUnit in tPriorityEnemyTargets do
             if M28UnitInfo.IsUnitValid(oEnemyUnit) then --redundancy due to lua message that saw once
-                iThreatWanted = M28UnitInfo.GetAirThreatLevel({ oEnemyUnit }, true, true, false, true, true, true)
+                iThreatWanted = EnemyThreat(oEnemyUnit)
                 if bLastEnemiesToTarget then iThreatWanted = iThreatWanted * 3 end
                 ConsiderAttackingUnit(oEnemyUnit, iThreatWanted)
                 if not HaveFighters() then break end
@@ -266,12 +276,12 @@ local function AssignAirAATargets(tAvailableAirAA, tEnemyTargets, iTeam, iAirSub
         end
         for iEntry, iDist in M28Utilities.SortTableByValue(tiDistPerTarget, false) do
             local oEnemyUnit = tEnemyTargets[iEntry]
-            iThreatWanted = M28UnitInfo.GetAirThreatLevel({ oEnemyUnit }, true, true, false, true, true, true)
+            iThreatWanted = EnemyThreat(oEnemyUnit)
             --Increase threat to assign to AA units
             if EntityCategoryContains(M28UnitInfo.refCategoryAntiAir + categories.EXPERIMENTAL, oEnemyUnit.UnitId) then
                 iThreatWanted = iThreatWanted * 3
                 table.insert(tEnemyAirAAAndCargoUnits, oEnemyUnit) --Will want to assign more if have spare AirAA
-            elseif EntityCategoryContains(M28UnitInfo.refCategoryTransport, oEnemyUnit.UnitId) and oEnemyUnit.GetCargo and M28Utilities.IsTableEmpty(oEnemyUnit:GetCargo()) == false then
+            elseif visual[oEnemyUnit] and EntityCategoryContains(M28UnitInfo.refCategoryTransport, oEnemyUnit.UnitId) and oEnemyUnit.GetCargo and M28Utilities.IsTableEmpty(oEnemyUnit:GetCargo()) == false then
                 iThreatWanted = iThreatWanted * 4
                 table.insert(tEnemyAirAAAndCargoUnits, oEnemyUnit) --Will want to assign more if have spare AirAA
             end
@@ -288,13 +298,13 @@ local function AssignAirAATargets(tAvailableAirAA, tEnemyTargets, iTeam, iAirSub
         if HaveFighters() and M28Utilities.IsTableEmpty(tEnemyAirAAAndCargoUnits) == false then
             --Assign more threat to enemy AirAA units since where there's 1 more are likely to follow, and want to overwhelm; dont bother sorting for performacne reasons (as this means we have already assigned air units to every enemy air unit)
             for iUnit, oUnit in tEnemyAirAAAndCargoUnits do
-                iThreatWanted = M28UnitInfo.GetAirThreatLevel({ oUnit }, true, true, false, true, true, true) * 7 --Will reset the cur assigned threat to 0 when calling below funciton, ehnce doing *3 here is in addition to what assigned before
+                iThreatWanted = EnemyThreat(oUnit) * 7 --Will reset the cur assigned threat to 0 when calling below funciton, ehnce doing *3 here is in addition to what assigned before
                 ConsiderAttackingUnit(oUnit, iThreatWanted)
                 if not HaveFighters() then break end
             end
             if HaveFighters() and (bSendAllAirAA or table.getn(tEnemyAirAAAndCargoUnits) >= 5) then
                 for iUnit, oUnit in tEnemyAirAAAndCargoUnits do
-                    iThreatWanted = M28UnitInfo.GetAirThreatLevel({ oUnit }, true, true, false, true, true, true) * 16 --Will reset the cur assigned threat to 0 when calling below funciton, ehnce doing *3 here is in addition to what assigned before
+                    iThreatWanted = EnemyThreat(oUnit) * 16 --Will reset the cur assigned threat to 0 when calling below funciton, ehnce doing *3 here is in addition to what assigned before
                     ConsiderAttackingUnit(oUnit, iThreatWanted)
                     if not HaveFighters() then break end
                 end
@@ -303,7 +313,7 @@ local function AssignAirAATargets(tAvailableAirAA, tEnemyTargets, iTeam, iAirSub
             if bSendAllAirAA and HaveFighters() then
                 if bDebugMessages == true then LOG(sFunctionRef..': Will now send at massive threat factor') end
                 for iUnit, oUnit in tEnemyAirAAAndCargoUnits do
-                    iThreatWanted = M28UnitInfo.GetAirThreatLevel({ oUnit }, true, true, false, true, true, true) * 100 --Will reset the cur assigned threat to 0 when calling below funciton, ehnce doing *3 here is in addition to what assigned before
+                    iThreatWanted = EnemyThreat(oUnit) * 100 --Will reset the cur assigned threat to 0 when calling below funciton, ehnce doing *3 here is in addition to what assigned before
                     ConsiderAttackingUnit(oUnit, iThreatWanted)
                     if not HaveFighters() then break end
                 end
@@ -412,9 +422,6 @@ local function AssignTorpOrBomberTargets(tAvailableBombers, tEnemyTargets, iAirS
 
         --local iAvailableAirSize = table.getn(tAvailableBombers)
         local iEnemyTargetSize = table.getn(tEnemyTargets)
-        local iClosestUnitDist, oClosestUnit, iCurDist, iClosestTorpRef
-        local iCurLoopCount
-        local iMaxLoopCount = 200 --Wont assign more than this number of AA units to a particular target, partly as an infinite loop check, and partly to avoid too much on a single unit (e.g. czar or ahwassa)
         local iTotalStrikeDamageWanted
         if bDebugMessages == true then LOG(sFunctionRef..': About to cycle through torp bomber targets, iEnemyTargetSize='..iEnemyTargetSize..'; Time='..GetGameTimeSeconds()) end
 
@@ -462,7 +469,6 @@ local function AssignTorpOrBomberTargets(tAvailableBombers, tEnemyTargets, iAirS
 
         for iCurEnemyUnit, iDistance in M28Utilities.SortTableByValue(toEnemyUnitsByDistance, false) do
             --for iCurEnemyUnit = iEnemyTargetSize, 1, -1 do
-            iClosestUnitDist = 100000
             local oEnemyUnit = tEnemyTargets[iCurEnemyUnit]
 
             if Contact(aiBrain, oEnemyUnit, false) and (bDontCheckPlayableArea or M28Conditions.IsLocationInPlayableArea(oEnemyUnit:GetPosition())) then
@@ -486,7 +492,6 @@ local function AssignTorpOrBomberTargets(tAvailableBombers, tEnemyTargets, iAirS
                 end
 
                 local tBasePosition = oEnemyUnit:GetPosition()
-                iCurLoopCount = 0
                 --If dealing with an anti-air unit then increase strike damage wanted by 50% to allow for some of the torps dying
                 if EntityCategoryContains(M28UnitInfo.refCategoryCruiserCarrier, oEnemyUnit.UnitId) then
                     iTotalStrikeDamageWanted = iTotalStrikeDamageWanted * 1.5
@@ -518,25 +523,31 @@ local function AssignTorpOrBomberTargets(tAvailableBombers, tEnemyTargets, iAirS
                     if bDebugMessages == true then M28Utilities.DrawLocation(tLikelyDropPoint) end
                 end
                 if not(bAlreadyRecorded) then table.insert(M28Team.tAirSubteamData[iAirSubteam][M28Team.reftoActiveBomberTargets], oEnemyUnit) end
-                local attempted = {}
-                while (oEnemyUnit[refiStrikeDamageAssigned] or 0) < iTotalStrikeDamageWanted do
-                    iCurLoopCount = iCurLoopCount + 1
-                    if iCurLoopCount > iMaxLoopCount then M28Utilities.ErrorHandler('Potential infinite loop unless have '..iMaxLoopCount..' plus torp bombers') break end
-                    iClosestUnitDist, oClosestUnit, iClosestTorpRef = 100000, nil, nil
-                    for iTorp, oTorp in tAvailableBombers do
-                        if not attempted[oTorp] and M28UnitInfo.IsUnitValid(oTorp)
-                            and Contact(oTorp:GetAIBrain(), oEnemyUnit, false)
-                            and WeaponDamageAgainst(oTorp, oEnemyUnit) > 0 then
-                        iCurDist = GetRoughDistanceBetweenPositions(tBasePosition, oTorp:GetPosition())
-                        if iCurDist < iClosestUnitDist then
-                            iClosestUnitDist = iCurDist
-                            oClosestUnit = oTorp
-                            iClosestTorpRef = iTorp
-                        end
+                -- No yield during assignment. Rank the wing once per target,
+                -- using its original order to break equal-distance ties.
+                local ranked, distance, sent = {}, {}, {}
+                local count = table.getn(tAvailableBombers)
+                if (oEnemyUnit[refiStrikeDamageAssigned] or 0) < iTotalStrikeDamageWanted then
+                    for index, bomber in tAvailableBombers do
+                        if M28UnitInfo.IsUnitValid(bomber) then
+                            distance[index] = GetRoughDistanceBetweenPositions(tBasePosition, bomber:GetPosition())
+                            table.insert(ranked, index)
                         end
                     end
-                    if oClosestUnit and not(oClosestUnit.Dead) then
-
+                    table.sort(ranked, function(a,b)
+                        if distance[a] == distance[b] then return a < b end
+                        return distance[a] < distance[b]
+                    end)
+                end
+                local attempts = 0
+                for _, index in ranked do
+                    if attempts >= 200 or (oEnemyUnit[refiStrikeDamageAssigned] or 0) >= iTotalStrikeDamageWanted then break end
+                    local oClosestUnit = tAvailableBombers[index]
+                    if M28UnitInfo.IsUnitValid(oClosestUnit)
+                        and Contact(oClosestUnit:GetAIBrain(), oEnemyUnit, false)
+                        and WeaponDamageAgainst(oClosestUnit, oEnemyUnit) > 0 then
+                        attempts = attempts + 1
+                        local iClosestUnitDist = distance[index]
                         if bBlockingShoreline then
                             --Move until very close (assuming we are coming from the rally point or similar angle)
                             --Tried with >=20 dist and some of the shots would hit the shore; with 18 they seemed ok, same for 17, so will do 17
@@ -564,16 +575,24 @@ local function AssignTorpOrBomberTargets(tAvailableBombers, tEnemyTargets, iAirS
                                 end
                             end
                         end
-                        attempted[oClosestUnit] = true
                         if TrackedAgainst(oClosestUnit, oEnemyUnit) then
                             AddAssignedAttacker(oEnemyUnit, oClosestUnit)
-                            table.remove(tAvailableBombers, iClosestTorpRef)
+                            sent[index] = true
                         end
                         if bDebugMessages == true then LOG(sFunctionRef..': Will tell oClosestUnit='..oClosestUnit.UnitId..M28UnitInfo.GetUnitLifetimeCount(oClosestUnit)..' with distance '..iClosestUnitDist..' to attack enemy oEnemyUnit='..oEnemyUnit.UnitId..M28UnitInfo.GetUnitLifetimeCount(oEnemyUnit)..', strike damage of torp bomber='..oClosestUnit[M28UnitInfo.refiStrikeDamage]..'; assigned strike damage after including this='..oEnemyUnit[refiStrikeDamageAssigned]..'; bIssueAttackUnitOrder='..tostring(bIssueAttackUnitOrder or false)..'; oClosestUnit last order reprs='..reprs(oClosestUnit[M28Orders.reftiLastOrders])..'; target cur layer='..reprs(oEnemyUnit:GetCurrentLayer())..'; Will also remove unit from table of available bombers, iClosestTorpRef='..iClosestTorpRef) end
                     end
-                    if not oClosestUnit then break end
-                    if bDebugMessages == true then LOG(sFunctionRef..': Is tAvailableBombers empty after removal of the last entry='..tostring(M28Utilities.IsTableEmpty(tAvailableBombers))) end
-                    if M28Utilities.IsTableEmpty(tAvailableBombers) then break end
+                end
+                -- Only accepted orders consume an aircraft. Compact in place
+                -- so the next target and the caller see the same wing order.
+                if next(sent) then
+                    local keep = 0
+                    for i = 1, count do
+                        if not sent[i] then
+                            keep = keep + 1
+                            tAvailableBombers[keep] = tAvailableBombers[i]
+                        end
+                    end
+                    for i = keep + 1, count do tAvailableBombers[i] = nil end
                 end
             end
             if M28Utilities.IsTableEmpty(tAvailableBombers) then break end
