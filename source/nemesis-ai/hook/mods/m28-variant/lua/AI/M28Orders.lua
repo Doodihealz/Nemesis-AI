@@ -49,6 +49,13 @@ do
     end
     local attack=IssueTrackedAttack
     IssueTrackedAttack=function(unit,target,queue,desc,override)
+        -- M28 can retain a boolean in its nearest-enemy slot after a failed
+        -- search. Do not clear or record orders for that invalid target.
+        if type(target) == 'boolean' and unit and unit.GetAIBrain then
+            local brain = unit:GetAIBrain()
+            if brain and brain.NemesisAI and not brain.Human and not brain.M28Easy
+                and (bDontConsiderCombinedArmy or unit.M28Active) then return end
+        end
         if not queue and not override and unit.UnitId=='ual0001' and M28UnitInfo.IsUnitValid(target)
             and waitForGun(unit,target:GetPosition()) then return end
         return attack(unit,target,queue,desc,override)

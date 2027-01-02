@@ -439,3 +439,16 @@ do
         end
     end
 end
+
+-- Reselect at batch entry and again for jobs dispatched after a yield.
+do
+    local batch, dispatch = ManageAllWaterZones, ManageSpecificWaterZone
+    ManageAllWaterZones = function(brain, team)
+        local owner = M28Team.NemesisZoneManager(brain,team)
+        if owner then return batch(owner,team) end
+    end
+    ManageSpecificWaterZone = function(brain, team, region, zone)
+        local owner = M28Team.NemesisZoneManager(brain,team)
+        if owner then return dispatch(owner,team,region,zone) end
+    end
+end

@@ -2644,3 +2644,11 @@ do
         return bp,false
     end
 end
+
+-- A capture can arrive before its new team's zone is initialized.
+do
+    local record = RecordPartBuiltMex
+    RecordPartBuiltMex = function(engineer,mex)
+        if M28Map.NemesisStructureZoneReady(mex,true) then return record(engineer,mex) end
+    end
+end

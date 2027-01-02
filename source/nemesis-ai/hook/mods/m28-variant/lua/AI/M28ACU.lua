@@ -2856,3 +2856,17 @@ do
         return normal(acu,data,state,brain,team,plateau,zone)
     end
 end
+
+-- Keep existing orders while the ACU's map cell is unassigned. The
+-- next normal commander tick retries after the land/water handoff.
+do
+    local order = GetACUOrder
+    GetACUOrder = function(brain,acu)
+        if brain.NemesisAI then
+            if brain.M28IsDefeated or not M28UnitInfo.IsUnitValid(acu) or IsDestroyed(acu) then return end
+            local plateau, zone = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(acu:GetPosition())
+            if not M28Map.NemesisZoneTeam(acu:GetAIBrain().M28Team,plateau,zone) then return end
+        end
+        return order(brain,acu)
+    end
+end

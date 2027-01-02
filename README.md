@@ -4,6 +4,22 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Runtime fixes in v461
+
+In Eradication, losing a commander can leave a functioning army with very little mass storage. Nemesis now checks current capacity before treating a small full bank as surplus. Engineers keep reclaiming in that situation. When an army is actually defeated, land and naval control pass to an active teammate if one remains.
+
+The patch also checks for missing map zones before recording extractor, commander and shield data. Combat orders now skip invalid targets and unreachable commanders. Missile defense can use a recorded launch position if the launcher dies in flight.
+
+| Headless engine checks | v460 | v461 |
+|---|---:|---:|
+| Low storage after commander loss, reproduced errors | 12 | 0 |
+| Zone controllers running after defeat, reproduced errors | 4 | 0 |
+| Ordinary openings with clean logs | 23/25 | 23/25 |
+
+The comparison covered 45 paired scenarios across all four factions on Valley Passage, Painted Desert and Icelands. Four additional ally cases exercised commander loss and team handoff. One v460 ally run failed a validation check because it retained engineers and a factory but no extractors. It had no script error and is excluded from the error reduction.
+
+Two longer runs still failed on both builds. One involved M28 tracking a Nemesis scout outside a valid land zone. The other involved a destroyed BlackOps BEL0109 weapon. The results measure these scripted events and openings, with no estimate of full-match win rate.
+
 ## Intercepting isolated commanders in v460
 
 During the first 15 minutes, six to eight T1 tanks with clear shots can move across a wounded enemy commander's escape route. The tanks keep firing while they move. They alternate sides and lead the target by up to 3.2 seconds or six map units. The plan requires enough direct fire to overcome estimated regeneration and remove the remaining health in 11 seconds.

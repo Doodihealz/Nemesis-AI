@@ -2829,3 +2829,16 @@ do
         return standard(data,state,team,plateau,zone,free)
     end
 end
+
+-- Reselect at batch entry and again for jobs dispatched after a yield.
+do
+    local batch, dispatch = ManageAllLandZones, ManageSpecificLandZone
+    ManageAllLandZones = function(brain, team, minor, cycle)
+        local owner = M28Team.NemesisZoneManager(brain,team)
+        if owner then return batch(owner,team, minor, cycle) end
+    end
+    ManageSpecificLandZone = function(brain, team, region, zone)
+        local owner = M28Team.NemesisZoneManager(brain,team)
+        if owner then return dispatch(owner,team,region,zone) end
+    end
+end

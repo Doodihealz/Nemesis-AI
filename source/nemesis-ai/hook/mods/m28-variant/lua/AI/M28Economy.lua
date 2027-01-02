@@ -93,3 +93,13 @@ do
         end,
     },{__index=info})
 end
+
+-- A late capture or death callback may refer to a retired zone.
+-- Preserve the original wait argument, which also bounds recount retries.
+do
+    local recount = UpdateZoneM28AllMexByTech
+    UpdateZoneM28AllMexByTech = function(brain,plateau,zone,dead,delay)
+        if brain.NemesisAI and (brain.M28IsDefeated or not M28Map.NemesisZoneTeam(brain.M28Team,plateau,zone)) then return end
+        return recount(brain,plateau,zone,dead,delay)
+    end
+end

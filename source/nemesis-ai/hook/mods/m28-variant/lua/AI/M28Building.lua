@@ -326,3 +326,28 @@ do
         return lost(p, id, serial, army, complete, duplicate)
     end
 end
+
+-- The launch platform can die while its missile is still airborne.
+-- Unconfirmed coverage must not cancel the commander's dodge.
+do
+    local protects = IsTMDProtectingUnitFromTML
+    IsTMDProtectingUnitFromTML = function(defense,unit,launcher,size,origin)
+        if not unit or IsDestroyed(unit) or unit.Dead then return false end
+        if unit:GetAIBrain().NemesisAI then
+            if not defense or IsDestroyed(defense) or defense.Dead then return false end
+            if not launcher or IsDestroyed(launcher) or launcher.Dead then
+                if not origin then return false end
+                launcher = nil
+            end
+        end
+        return protects(defense,unit,launcher,size,origin)
+    end
+end
+
+-- Shield reservations belong to the game ender's own land zone.
+do
+    local reserve = ReserveLocationsForGameEnder
+    ReserveLocationsForGameEnder = function(unit)
+        if M28Map.NemesisStructureZoneReady(unit,false) then return reserve(unit) end
+    end
+end

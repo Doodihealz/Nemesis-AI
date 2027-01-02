@@ -86,3 +86,35 @@ do
         return plateau, zone
     end
 end
+
+-- A cached segment can outlive its plateau or predate team setup.
+-- Never create partial zone tables to satisfy a delayed callback.
+function NemesisZoneTeam(team, plateau, zone)
+    if not team or not plateau or not zone then return end
+    local region, cells, teams
+    if plateau == 0 then
+        local pond = tiPondByWaterZone and tiPondByWaterZone[zone]
+        region = pond and tPondDetails and tPondDetails[pond]
+        cells = region and region[subrefPondWaterZones]
+        teams = cells and cells[zone] and cells[zone][subrefWZTeamData]
+    else
+        region = tAllPlateaus and tAllPlateaus[plateau]
+        cells = region and region[subrefPlateauLandZones]
+        teams = cells and cells[zone] and cells[zone][subrefLZTeamData]
+    end
+    return teams and teams[team]
+end
+
+-- Structure bookkeeping uses exact land cells, with a water fallback
+-- for submerged extractors. A nearest-zone lookup can select a neighbor.
+function NemesisStructureZoneReady(unit, allowWater)
+    if not M28UnitInfo.IsUnitValid(unit) or IsDestroyed(unit) then return false end
+    local brain = unit:GetAIBrain()
+    if not brain.NemesisAI then return true end
+    if brain.M28IsDefeated then return false end
+    local pos = unit:GetPosition()
+    local plateau, zone = GetPlateauAndLandZoneReferenceFromPosition(pos)
+    if (zone or 0) > 0 then return NemesisZoneTeam(brain.M28Team,plateau,zone) end
+    if allowWater then return NemesisZoneTeam(brain.M28Team,0,GetWaterZoneFromPosition(pos)) end
+    return false
+end

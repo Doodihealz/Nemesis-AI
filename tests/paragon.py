@@ -146,7 +146,10 @@ team = (mod/'hook/mods/m28-variant/lua/AI/M28Team.lua').read_text()
 zone = team.index('-- A shore crossing')
 subprocess.run([os.environ['VM'],'/dev/stdin'],input=setup+"""
 function AddUnitToLandZoneForBrain(observer,unit,plateau,z,air) return z end
-M28Map.tAllPlateaus={[124]={subrefPlateauLandZones={[1]={subrefLZTeamData={}}}}}
+function IsDestroyed(unit) return unit.destroyed end
+function M28Map.NemesisZoneTeam(team,p,z)
+    if team==2 and p==124 and z==1 then return {} end
+end
 M28UnitInfo.reftLastKnownPositionByTeam='seen'
 u.seen={[2]=pos(22)}
 function u:GetPosition() error('live position read') end

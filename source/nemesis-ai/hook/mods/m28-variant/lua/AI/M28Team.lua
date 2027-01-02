@@ -136,21 +136,133 @@ end
 do
     local register = AddUnitToLandZoneForBrain
     AddUnitToLandZoneForBrain = function(brain, unit, plateau, zone, air)
-        if not air and plateau and plateau > 0 then
-            local lands = M28Map.tAllPlateaus[plateau][M28Map.subrefPlateauLandZones]
-            local cell = lands[zone]
-            if not (cell and cell[M28Map.subrefLZTeamData]) and M28UnitInfo.IsUnitValid(unit)
-                and unit:GetAIBrain().NemesisAI then
+        if plateau and plateau > 0 and not M28Map.NemesisZoneTeam(brain.M28Team,plateau,zone) then
+            if not M28UnitInfo.IsUnitValid(unit) or IsDestroyed(unit) then return end
+            local owner = unit:GetAIBrain()
+            if brain.NemesisAI or (not air and owner and owner.NemesisAI) then
                 local known = unit[M28UnitInfo.reftLastKnownPositionByTeam]
                 local pos = known and known[brain.M28Team]
-                if pos then
-                    local p,z = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(pos)
-                    if p == plateau and z and lands[z] and lands[z][M28Map.subrefLZTeamData] then
-                        zone = z
-                    end
+                if not pos and owner == brain then pos = unit:GetPosition() end
+                if not pos then
+                    if not brain.NemesisAI then return register(brain,unit,plateau,zone,air) end
+                    return
                 end
+                local p,z = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(pos)
+                if not M28Map.NemesisZoneTeam(brain.M28Team,p,z) then return end
+                if air and p == 0 then
+                    local now = GetGameTimeSeconds()
+                    if now - (unit.BackupZoneAssignmentTime or -1) >= 1 then
+                        unit.BackupZoneAssignmentTime = now
+                        return AddUnitToWaterZoneForBrain(brain,unit,z,true)
+                    end
+                    return
+                end
+                if not air and p ~= plateau then return end
+                plateau,zone = p,z
             end
         end
         return register(brain, unit, plateau, zone, air)
+    end
+end
+
+-- Eradication keeps the army alive after the commander and its storage
+-- disappear. Sample ratios and capacity from the same contributing armies.
+do
+    local inherited = rawget(getfenv(1), 'TeamEconomyRefresh')
+
+    local function sample(data, players, includeHumans)
+        local grossE, grossM, netE, netM = 0, 0, 0, 0
+        local storesE, storesM, ratioE, ratioM = 0, 0, 0, 0
+        local countE, countM, lowest = 0, 0, 100
+        local storage = M28UnitInfo.refCategoryEnergyStorage + M28UnitInfo.refCategoryParagon + M28UnitInfo.refCategoryQuantumOptics
+        for _, brain in players do
+            if not brain.M28IsDefeated and (includeHumans or brain.BrainType == 'AI') then
+                grossE = grossE + (brain[M28Economy.refiGrossEnergyBaseIncome] or 0)
+                grossM = grossM + (brain[M28Economy.refiGrossMassBaseIncome] or 0)
+                netE = netE + (brain[M28Economy.refiNetEnergyBaseIncome] or 0)
+                netM = netM + (brain[M28Economy.refiNetMassBaseIncome] or 0)
+                local energy, mass = brain:GetEconomyStored('ENERGY'), brain:GetEconomyStored('MASS')
+                if energy > 0 then
+                    storesE, countE = storesE + energy, countE + 1
+                    ratioE = ratioE + brain:GetEconomyStoredRatio('ENERGY')
+                end
+                if mass > 0 then
+                    storesM, countM = storesM + mass, countM + 1
+                    ratioM = ratioM + brain:GetEconomyStoredRatio('MASS')
+                end
+                lowest = math.min(lowest, brain:GetCurrentUnits(storage))
+            end
+        end
+        data[subrefiTeamGrossEnergy], data[subrefiTeamGrossMass] = grossE, grossM
+        data[subrefiTeamNetEnergy], data[subrefiTeamNetMass] = netE, netM
+        data[subrefiTeamEnergyStored], data[subrefiTeamMassStored] = storesE, storesM
+        data[subrefiTeamAverageEnergyPercentStored] = ratioE / math.max(1,countE)
+        data[subrefiTeamAverageMassPercentStored] = ratioM / math.max(1,countM)
+        data[subrefiLowestEnergyStorageCount] = lowest
+
+        if ratioM >= 0.9 * math.max(1,countM) and storesM < 200 then
+            local capacity = 0
+            for _, brain in players do
+                if not brain.M28IsDefeated and (includeHumans or brain.BrainType == 'AI')
+                    and brain:GetEconomyStored('MASS') > 0 then
+                    capacity = capacity + M28Economy.GetMassStorageMaximum(brain,true)
+                end
+            end
+            -- A tiny full bank cannot finance normal overflow spending.
+            -- Keep reclaim orders and the existing small-bank estimates.
+            if capacity < 200 then
+                data[subrefiTeamAverageMassPercentStored] = netM < 0 and 0.2 or 0.5
+            end
+        end
+    end
+
+    TeamEconomyRefresh = function(team)
+        local data = tTeamData[team]
+        local players = data and data[subreftoFriendlyActiveM28Brains]
+        local active, hasAI, nemesis = false, false, false
+        for _, brain in players or {} do
+            if not brain.M28IsDefeated then
+                active = true
+                if brain.BrainType == 'AI' then hasAI = true end
+                if brain.NemesisAI then nemesis = true end
+            end
+        end
+        if not active then return end
+        if not nemesis and inherited then return inherited(team) end
+        if not M28Map.bMapLandSetupComplete or not M28Map.bWaterZoneInitialCreation
+            or not data[subrefiActiveM28BrainCount] or not data[subreftiPrevTeamNetMass] then return end
+        M28Profiler.FunctionProfiler('TeamEconomyRefresh', M28Profiler.refProfilerStart)
+        sample(data,players,M28Orders.bDontConsiderCombinedArmy or not hasAI)
+        local energy = data[subrefiTeamAverageEnergyPercentStored]
+        if energy <= 0.05 and (GetGameTimeSeconds() >= 120 or energy <= 0.001) then
+            data[subrefbTeamIsStallingEnergy] = true
+        end
+        if data[subrefiTeamAverageMassPercentStored] == 0 and data[subrefiTeamMassStored] < data[subrefiActiveM28BrainCount]*25 then
+            if not data[subrefbTeamIsStallingMass] then data[subrefbStallingMassFlaggedFromTeamEconomy] = true end
+            data[subrefbTeamIsStallingMass] = true
+            data[refiTimeOfLastMassStall] = GetGameTimeSeconds()
+        end
+        local history = data[subreftiPrevTeamNetMass]
+        for i = 5, 2, -1 do history[i] = history[i-1] or 0 end
+        history[1] = data[subrefiTeamNetMass]
+        ForkThread(ConsiderGettingUpgrades,team)
+        ForkThread(M28Economy.ManageEnergyStalls,team)
+        if data[subrefiTeamAverageMassPercentStored] >= 0.9 then
+            ForkThread(M28Economy.ManageMassOverflow,team)
+        end
+        M28Profiler.FunctionProfiler('TeamEconomyRefresh', M28Profiler.refProfilerEnd)
+    end
+end
+
+-- Team workers may wake up after their original representative dies.
+-- Preserve a surviving teammate's controller across the handoff.
+function NemesisZoneManager(brain,team)
+    if not brain or not brain.NemesisAI then return brain end
+    if not brain.M28IsDefeated and not brain.NemesisRetired and not brain:IsDefeated() then return brain end
+    local data = tTeamData[team]
+    for _, ally in (data and data[subreftoFriendlyActiveM28Brains]) or {} do
+        if ally ~= brain and not ally.M28IsDefeated and not ally.NemesisRetired and not ally:IsDefeated() then
+            return ally
+        end
     end
 end
