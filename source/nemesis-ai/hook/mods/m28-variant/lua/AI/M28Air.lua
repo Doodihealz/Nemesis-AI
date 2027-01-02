@@ -91,7 +91,9 @@ do
                         and (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
                         and not unit[refbCombatDrop] and not unit[M28UnitInfo.refbSpecialMicroActive]
                         and (first or current==24) and unit:GetCargo()[1] then
-                        if first then
+                        if current==24 and trip.nextSite and M28UnitInfo.IsUnitValid(trip.first) then
+                            M28Orders.NemesisNextStop(unit,trip,orders)
+                        elseif first then
                             local area,intel = M28Map.GetLandOrWaterZoneData(trip.stop,true,team)
                             -- Very small contact reports (up to 3 threat)
                             -- need not divert an aircraft. Keep the zone's
@@ -101,7 +103,8 @@ do
                                 or (intel[M28Map.refiEnemyAirToGroundThreat] or 0)>0
                                 or IsThereAAInZone(intel,false,30,60)
                                 or M28Conditions.IsTargetNearActiveNukeTarget(trip.stop,team,65) then
-                                -- Continue to the approved landing with both engineers.
+                                -- Try the next safe stop even when no one disembarked.
+                                trip.skipped=true
                                 -- The normal emergency pass can still override it.
                                 M28Orders.IssueTrackedTransportUnload(unit,trip.goal,nil,false,'NemSkip',false)
                             end
@@ -356,7 +359,7 @@ do
         end
         if transport.NemesisShuttleTick == GetGameTimeSeconds() and not transport[refbCombatDrop]
             and transport.NemesisIslandTick ~= GetGameTimeSeconds() then
-            return count, math.min(room,math.max(0,2-count))
+            return count, math.min(room,math.max(0,(transport.NemesisLift and 3 or 2)-count))
         end
         return count, room
     end
@@ -602,3 +605,5 @@ do
         return free,low,busy,special
     end
 end
+
+-- @NEMESIS PART Expansion

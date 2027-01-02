@@ -23,7 +23,7 @@ PART = re.compile(r'^-- @NEMESIS PART (\w+)$', re.MULTILINE)
 MODULES = frozenset('ACU Air Building Chat Conditions Economy Engineer Events '
                     'Factory Land Logic Map Micro Navy Orders Team'.split())
 SECTIONS = {
-    'M28Air': ('Novax', 'Czar'),
+    'M28Air': ('Novax', 'Czar', 'Expansion'),
     'M28Land': ('ZoneCombat', 'Recovery', 'Battery', 'Relief'),
     'M28Building': ('MissileLaunch',),
     'M28Engineer': ('Construction', 'Adjacency', 'Paragon'),

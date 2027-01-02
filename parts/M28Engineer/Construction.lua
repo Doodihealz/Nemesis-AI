@@ -861,7 +861,7 @@ do
             local area = zones[dest]
             local intel = area and area[M28Map.subrefLZTeamData][team]
             local markers = area and area[M28Map.subrefMexUnbuiltLocations]
-            if dest ~= zone and markers and markers[1] and intel and intel[M28Map.subrefTbWantBP]
+            if dest ~= zone and markers and markers[1] and intel and now >= (intel.NemesisLiftUntil or 0) and intel[M28Map.subrefTbWantBP]
                 and not intel[M28Map.subrefLZbCoreBase] and not intel[M28Map.subrefLZbSharedHumanBase]
                 and not area[M28Map.subrefbPacifistArea]
                 and (intel[M28Map.refiNonM28TeammateFactoryCount] or 0) == 0
@@ -1352,6 +1352,35 @@ do
                 return
             end
         end
+        -- The stock loader also admits higher tiers for a T1 request.
+        -- Share only its T1 list so a scarce advanced engineer stays at work.
+        if action==refActionLoadOntoTransport and tech==1 and not water and available then
+            local waiting=state[M28Map.reftoTransportsWaitingForUnits]
+            local ship=waiting and not waiting[2] and waiting[1]
+            if ship and ship.NemesisLift and ship.NemesisLift.expires>GetGameTimeSeconds() then
+                available={available[1] or {},{},{}}
+            end
+        end
+        -- Only advance the first air factory for a viable three-stop route.
+        -- Use the native builder and leave emergency and hydro work alone.
+        if not water and state[M28Map.subrefLZbCoreBase] and not state[M28Map.subrefbDangerousEnemiesInThisLZ]
+            and (spare or action==refActionAssistLandFactory or action==refActionReclaimArea or action==refActionMoveToLandZone
+                or action==refActionBuildMex or action==refActionBuildLandFactory or action==refActionBuildPower)
+            and not faction and not state[M28Map.subrefLZbSharedHumanBase] and not data[M28Map.subrefbPacifistArea]
+            and not M28Overseer.bAirFactoriesCantBeBuilt and available and available[1] and available[1][1]
+            and GetGameTimeSeconds()>=92 and GetGameTimeSeconds()<150 and GetGameTimeSeconds()>=(state.NemesisRunway or 0) then
+            local brain=available[1][1]:GetAIBrain()
+            if brain.NemesisAI and not (brain.NemesisCloseFront and brain.NemesisSeeker and brain.NemesisPass)
+                and brain:GetCurrentUnits(M28UnitInfo.refCategoryAirFactory)==0
+                and brain:GetCurrentUnits(M28UnitInfo.refCategoryLandFactory)>=1
+                and brain:GetCurrentUnits(M28UnitInfo.refCategoryMex)>=3
+                and brain:GetEconomyStored('MASS')>=120 and brain:GetEconomyStored('ENERGY')>=400
+                and M28Air.NemesisExpansionPlan(brain) then
+                state.NemesisRunway=GetGameTimeSeconds()+16
+                assign(refActionBuildAirFactory,1,10,nil,true,false,priority,data,state,team,plateau,zone,available,assigned,false)
+                if not available[1][1] then return end
+            end
+        end
         -- Reserve one free engineer before a routine expansion or assist job
         -- takes it. Prioritize finishing the existing shield over starting one.
         if state.NemesisMexRaids and not water and not spare and available
@@ -1414,9 +1443,10 @@ do
                 SupplyBattery(priority, data, state, team, plateau, zone, available, assigned)
             end
         end
-        -- A light crew benefits from one extractor while the other worker
-        -- starts the outpost. Keep any remaining factory and support demand.
-        if not water and action == refActionBuildLandFactory and tech == 1 and not faction
+        -- Give a fresh landing an extractor before routine outpost work.
+        -- Leave any remaining factory and support demand in place.
+        if not water and tech == 1 and not faction and (action==refActionBuildLandFactory or action==refActionBuildAirFactory
+                or action==refActionReclaimArea or action==refActionMoveToLandZone or spare)
             and available and available[1] and available[1][1] and available[1][1].NemesisArrival
             and GetGameTimeSeconds()-available[1][1].NemesisArrival < 12
             and not state[M28Map.subrefbDangerousEnemiesInThisLZ]
@@ -1425,7 +1455,7 @@ do
             and not state[M28Map.subrefLZbSharedHumanBase] and not data[M28Map.subrefbPacifistArea]
             and (not state.NemesisClaimedAt or GetGameTimeSeconds()-state.NemesisClaimedAt > 15)
             and data[M28Map.subrefMexUnbuiltLocations] and data[M28Map.subrefMexUnbuiltLocations][1]
-            and M28Air.NemesisWideFront(available[1][1]:GetAIBrain()) then
+            and LandOwner(team,M28Team,M28Map,M28Overseer)==available[1][1]:GetAIBrain() then
             local before = table.getn(available[1])
             state.NemesisClaimedAt = GetGameTimeSeconds()
             assign(refActionBuildMex,1,5,nil,true,false,priority,data,state,team,plateau,zone,available,assigned,false)
@@ -1562,6 +1592,7 @@ do
             local dest = target and target[M28Map.subrefLZTeamData][team]
             if dest then
                 local core = dest[M28Map.subrefLZbCoreBase]
+                if tech==1 and not core and GetGameTimeSeconds()<(dest.NemesisLiftUntil or 0) then return end
                 if dest[M28Map.subrefbDangerousEnemiesInThisLZ] then
                     if not core then return end
                 elseif available and assigned and tech and tech >= 1 and tech <= 3 then

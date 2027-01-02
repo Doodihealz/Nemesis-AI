@@ -277,7 +277,7 @@ do
     end
 end
 
--- A two-engineer shuttle may seed a second expansion on its way to
+-- An engineer shuttle can seed additional expansions on its way to
 -- the normal destination. Only the original stop owns the flight.
 do
     local crew = categories.LAND * categories.TECH1 * M28UnitInfo.refCategoryEngineer
@@ -339,36 +339,98 @@ do
             end
         end
     end
-    local unload = IssueTrackedTransportUnload
-    IssueTrackedTransportUnload = function(unit, goal, delta, queue, reason, override)
+    local function eligibleCrew(cargo,brain)
+        for _,u in cargo do
+            if u.Dead or u:GetAIBrain()~=brain or not EntityCategoryContains(crew,u.UnitId)
+                or not u:IsUnitState('Attached') or u[M28UnitInfo.refbSpecialMicroActive]
+                or u:GetCommandQueue()[1] or not (bDontConsiderCombinedArmy or u.M28Active) then return false end
+        end
+        return true
+    end
+
+    -- The engine shares this order across every matching passenger. Leave
+    -- just one on it before dispatch, then release its copy after the snapshot.
+    local function single(unit,cargo,brain,point)
+        if not IssueTransportUnloadSpecific({unit},crew,point) then return false end
+        for i=2,table.getn(cargo) do IssueClearCommands({cargo[i]}) end
+        ForkThread(releasePassenger,unit,cargo[1],brain)
+        return true
+    end
+
+    -- Insert the second selective order only once the first passenger is
+    -- down. Clearing a passenger from two queued orders would cancel both.
+    function NemesisNextStop(unit,trip,orders)
+        local second=trip.nextSite
+        local cargo=unit:GetCargo()
+        if not second or orders[2] or not orders[1] then return end
+        if not trip.skipped and (table.getn(cargo)~=2 or trip.first:IsUnitState('Attached')) then return end
+        if not cargo[2] or cargo[4] then return end
+        trip.nextSite=nil
+        local endOrder=orders[1]
+        if endOrder.commandType~=24 or not endOrder.x or math.abs(endOrder.x-trip.goal[1])>1
+            or not endOrder.z or math.abs(endOrder.z-trip.goal[3])>1
+            or not eligibleCrew(cargo,trip.owner)
+            or not M28Air.NemesisClearLeg(trip.owner,unit:GetPosition(),second)
+            or not M28Air.NemesisClearLeg(trip.owner,second.point,trip.finish) then return end
+        -- The final tracked destination is unchanged. Requeue its engine
+        -- order even when the extra stop is refused.
+        IssueClearCommands({unit})
+        if single(unit,cargo,trip.owner,second.point) then trip.stop=second.point end
+        IssueTransportUnload({unit},trip.goal)
+    end
+
+    local unload=IssueTrackedTransportUnload
+    IssueTrackedTransportUnload=function(unit,goal,delta,queue,reason,override)
         local now=GetGameTimeSeconds()
         if unit.NemesisShuttleTick==now and reason and string.sub(reason,1,8)=='TRLZUnlP' and not queue and not override and not unit.NemesisCargo
             and not unit[M28Air.refbCombatDrop] and not unit[M28UnitInfo.refbSpecialMicroActive]
             and (bDontConsiderCombinedArmy or unit.M28Active)
             and unit[M28Air.refiTargetZoneForDrop]==unit.NemesisShuttleZone
             and unit[M28Air.refiTargetPlateauForDrop]==unit.NemesisShuttlePlateau
-            and unit[M28Air.refiTargetIslandForDrop] and unit.NemesisIslandTick~=now
-            and M28Air.NemesisWideFront(unit:GetAIBrain()) then
-            local cargo, brain = unit:GetCargo(), unit:GetAIBrain()
-            local ok = table.getn(cargo)==2
-            for _,u in cargo do
-                if u.Dead or u:GetAIBrain()~=brain or not EntityCategoryContains(crew,u.UnitId)
-                    or not u:IsUnitState('Attached') or u[M28UnitInfo.refbSpecialMicroActive]
-                    or u:GetCommandQueue()[1] or not (bDontConsiderCombinedArmy or u.M28Active) then ok=false end
-            end
-            if ok then
-                local stop = extraStop(brain,unit:GetPosition(),goal,unit.NemesisShuttlePlateau,unit.NemesisShuttleZone,unit[M28Air.refiTargetIslandForDrop])
-                if stop then
-                    IssueTrackedClearCommands(unit)
-                    -- Specific unload is shared by all matching passengers.
-                    -- Remove the second from this command before dispatch.
-                    -- Neither passenger carries a previous queue.
-                    if IssueTransportUnloadSpecific({unit}, crew, stop) then
-                        IssueClearCommands({cargo[2]})
-                        unit.NemesisStops = {expires=now+80,owner=brain,stop=stop,goal=goal}
-                        ForkThread(releasePassenger,unit,cargo[1],brain)
-                        return unload(unit,goal,delta,true,reason,override)
+            and unit[M28Air.refiTargetIslandForDrop] and unit.NemesisIslandTick~=now then
+            local cargo,brain=unit:GetCargo(),unit:GetAIBrain()
+            local plan=unit.NemesisLift
+            local stop,second,finish
+            if plan and plan.ship==unit and plan==brain.NemesisLiftOrder then
+                unit.NemesisLift,brain.NemesisLiftOrder=nil,nil
+                if now<plan.expires and cargo[1] and not cargo[4] and eligibleCrew(cargo,brain) then
+                    -- Revalidate each leg after loading. A contested first
+                    -- stop must not collapse the remaining route.
+                    local origin=unit:GetPosition()
+                    local stops={}
+                    for i=1,3 do
+                        local site=plan[i]
+                        if M28Air.NemesisClearLeg(brain,origin,site) then
+                            table.insert(stops,site)
+                            origin=site.point
+                            if not cargo[table.getn(stops)+1] then break end
+                        end
                     end
+                    if cargo[3] and stops[2] and not stops[3] then
+                        local reserve=M28Air.NemesisReserveStop(brain,stops[1],stops[2])
+                        if reserve then table.insert(stops,reserve) end
+                    end
+                    finish=stops[3] or stops[2] or stops[1]
+                    if not finish then
+                        unit[M28Air.refiTargetIslandForDrop],unit[M28Air.refiTargetPlateauForDrop],unit[M28Air.refiTargetZoneForDrop]=nil,nil,nil
+                        return unload(unit,M28Map.GetPlayerStartPosition(brain),delta,false,'NemReturn',false)
+                    end
+                    goal=finish.point
+                    unit[M28Air.refiTargetIslandForDrop]=finish.island
+                    unit[M28Air.refiTargetPlateauForDrop],unit[M28Air.refiTargetZoneForDrop]=finish.p,finish.z
+                    unit.NemesisShuttlePlateau,unit.NemesisShuttleZone=finish.p,finish.z
+                    if stops[2] then stop=stops[1].point end
+                    if stops[3] then second=stops[2] end
+                end
+            elseif table.getn(cargo)==2 and eligibleCrew(cargo,brain) and M28Air.NemesisWideFront(brain) then
+                stop=extraStop(brain,unit:GetPosition(),goal,unit.NemesisShuttlePlateau,unit.NemesisShuttleZone,unit[M28Air.refiTargetIslandForDrop])
+            end
+            if stop then
+                IssueTrackedClearCommands(unit)
+                if single(unit,cargo,brain,stop) then
+                    unit.NemesisStops={expires=now+(second and 120 or 80),owner=brain,stop=stop,goal=goal,
+                        first=cargo[1],nextSite=second,finish=finish,route=plan}
+                    return unload(unit,goal,delta,true,reason,override)
                 end
             end
         end

@@ -1021,7 +1021,6 @@ do
         if upgrade or factory[refsFactoryNextBlueprintOverride]
             or not brain.NemesisAI or GetGameTimeSeconds() >= 600
             or not EntityCategoryContains(M28UnitInfo.refCategoryAirFactory * categories.TECH1, factory.UnitId)
-            or not M28Air.NemesisWideFront(brain)
             or factory:GetAIBrain() ~= brain or not (M28Orders.bDontConsiderCombinedArmy or factory.M28Active)
             or (bp and EntityCategoryContains(categories.STRUCTURE + M28UnitInfo.refCategoryEngineer, bp))
             or brain:GetCurrentUnits(M28UnitInfo.refCategoryEngineer * categories.LAND - categories.COMMAND) < 5
@@ -1029,20 +1028,34 @@ do
             or brain:GetCurrentUnits(M28UnitInfo.refCategoryTransport) > 0
             or M28Conditions.GetLifetimeBuildCount(brain, M28UnitInfo.refCategoryTransport) > 0
             or GetGameTimeSeconds() < (brain.NemesisExpansionRequestUntil or 0)
-            or brain:GetEconomyStored('MASS') < 80 or brain:GetEconomyStored('ENERGY') < 900
-            or (brain[M28Economy.refiGrossEnergyBaseIncome] or 0) < 24 then return bp, upgrade end
+            or brain:GetEconomyStored('MASS') < 35 or brain:GetEconomyStored('ENERGY') < 900
+            or (brain[M28Economy.refiGrossEnergyBaseIncome] or 0) < 16 then return bp, upgrade end
         local team = M28Team.tTeamData[brain.M28Team]
         local wing = M28Team.tAirSubteamData[brain.M28AirSubteam]
         -- Preserve interceptor responses and normal utility/upgrade ownership.
         if not team or not wing or wing[M28Team.refbFarBehindOnAir]
             or ((team[M28Team.refiEnemyAirToGroundThreat] or 0) > 0
-                and brain:GetCurrentUnits(M28UnitInfo.refCategoryAirAA) < 2)
-            or not M28Air.NemesisLongWalk(brain) then return bp, upgrade end
+                and brain:GetCurrentUnits(M28UnitInfo.refCategoryAirAA) < 2) then return bp, upgrade end
+        local sites=M28Air.NemesisExpansionPlan(brain)
+        if not sites and (brain:GetEconomyStored('MASS') < 80 or (brain[M28Economy.refiGrossEnergyBaseIncome] or 0)<24
+            or not M28Air.NemesisWideFront(brain) or not M28Air.NemesisLongWalk(brain)) then return bp, upgrade end
         local id = GetBlueprintThatCanBuildOfCategory(brain, M28UnitInfo.refCategoryTransport * categories.TECH1, factory)
         if id and factory:CanBuild(id) and not M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex()) then
             local now = GetGameTimeSeconds()
             -- One pending request across all factories. Ordinary build count
             -- and the live transport roster prevent duplicates/replacements.
+            if sites then
+                sites.owner=brain
+                sites.expires=now+120
+                -- Ground engineers can still contest the close approaches.
+                -- Reserve only the long walks while the crew assembles.
+                for i=1,3 do
+                    if sites[i].walk>=200 then sites[i].state.NemesisLiftUntil=now+105 end
+                end
+                brain.NemesisLiftOrder=sites
+                brain.NemesisLiftUsed=true
+                brain.NemesisLiftSites=nil
+            end
             brain.NemesisExpansionRequestUntil = now + 120
             wing[M28Team.refiTimeLastTriedBuildingTransport] = now
             return id, false

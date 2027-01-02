@@ -6,6 +6,12 @@ do
     local pending = {}
     local killed = OnKilled
     OnKilled = function(unit, source, kind, overkill)
+        -- A destroyed shuttle must not block ground workers from taking over.
+        local route=unit and (unit.NemesisLift or (unit.NemesisStops and unit.NemesisStops.route))
+        if route and route.ship==unit then
+            for i=1,3 do route[i].state.NemesisLiftUntil=nil end
+            if route.owner.NemesisLiftOrder==route then route.owner.NemesisLiftOrder=nil end
+        end
         -- A finished gun can die between commander decisions.
         if unit and unit.UnitId=='uab2104' and not unit.NemesisPassCounted and not unit:BeenDestroyed() then
             local owner=unit:GetAIBrain()
@@ -115,7 +121,7 @@ do
             and transport.NemesisShuttlePlateau == transport[M28Air.refiTargetPlateauForDrop]
             and transport.NemesisShuttleZone == transport[M28Air.refiTargetZoneForDrop]
             and GetGameTimeSeconds()-transport.NemesisShuttleTick < 110
-            and not transport[M28Air.refbCombatDrop] and M28Air.NemesisWideFront(unit:GetAIBrain()) then
+            and not transport[M28Air.refbCombatDrop] and (transport.NemesisStops or M28Air.NemesisWideFront(unit:GetAIBrain())) then
             unit.NemesisArrival = GetGameTimeSeconds()
         end
         if not record or record.delivered or not M28UnitInfo.IsUnitValid(unit)

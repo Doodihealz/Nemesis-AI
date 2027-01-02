@@ -4,6 +4,31 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Early expansion in v463
+
+Nemesis can bring its first air factory forward when it finds three worthwhile expansion zones. One T1 transport picks up three T1 engineers. It drops one at a time, waiting for each engineer to detach before assigning the next stop. Nearby ground expansion can continue during pickup.
+
+The route uses mass deposits, travel distance and team intelligence. It works across island boundaries and has no map names or fixed spawn coordinates. If a landing becomes unsafe or occupied, the flight can skip it or use another nearby deposit. The normal emergency response remains active. Short routes, hostile airspace and weak openings can still favor ground expansion.
+
+### Paired opening tests
+
+All 24 paired eight-minute openings passed validation against M28 AIx Rush at 1.0 economy and build multipliers in Eradication. The five maps were Gates to Paradise, Icelands, Badlands, Frozen Isis and Painted Desert. The tests covered all four factions. Eight pairs started in the northwest on Gates to Paradise.
+
+| Metric | v462 | v463 |
+|---|---:|---:|
+| First flights with three engineers | 0 | 17 |
+| First flights reaching three distinct sites | 0 | 14 |
+| First-flight sites with a new nearby extractor within 65 seconds | 11 | 45 |
+| Mean distant extractors at six minutes | 4.75 | 5.17 |
+| Mean completed extractors at eight minutes | 18.96 | 19.67 |
+| Total T2 extractors at eight minutes | 15 | 14 |
+| Gates first flights reaching three sites | 0 | 6 |
+| Gates total completed extractors at eight minutes | 96 | 97 |
+
+On Gates, all eight first flights carried three T1 engineers. Four reached the center and both flanks, two used an alternate third site and two reached only two distinct sites. Both versions held 18 distant extractors in total at six minutes. Badlands and Icelands accounted for most of the overall gain. Painted Desert fell from 78 to 76 completed extractors at eight minutes.
+
+The monitor counted separate landings at least 55 map units apart on one flight. It counted new completed extractors within 24 units of those landings regardless of which engineer finished them. Distant extractors were at least 120 units from the start. These are opening measurements. Full-match win rates remain unmeasured.
+
 ## Point defense and commander pursuit in v462
 
 When an emergency point-defense search starts outside the intended land zone, Nemesis checks the actual points along a route back toward the zone center. It retains a valid search origin and respects existing artillery and long-range threat adjustments. If the navigation system reports connected land without giving a detailed route, Nemesis checks points toward the center for dry ground and a usable path.

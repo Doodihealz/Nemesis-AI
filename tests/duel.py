@@ -130,6 +130,13 @@ island=nil
 tick=tick+1
 test(not GetIslandPlateauAndLandZoneForTransportToTravelTo(1,a),'no competing island')
 test(choose()==2,'two workers')
+a.NemesisLift={}
+test(choose()==3,'three stops need three seats')
+aboard=2
+test(choose()==1,'one outstanding pickup')
+aboard=3
+test(choose()==0,'depart with three')
+a.NemesisLift=nil
 test(a.NemesisShuttlePlateau==4 and a.NemesisShuttleZone==9,'destination recorded')
 aboard=1
 test(choose()==1,'one seat left')
@@ -597,8 +604,72 @@ test(run({},false,{u,make('worker'),make('worker'),make('worker')})==3,'bounded 
 """)
 
 for layout,ai in (('standalone',root/'lua/AI'),('mixed',root/'hook/mods/m28-variant/lua/AI')):
+    planner=block(ai/'M28Air.lua','function NemesisExpansionPlan(')
+    check(layout+' expansion circuit', """
+local home={0,0,0}
+local M28Orders={bDontConsiderCombinedArmy=true}
+local M28Utilities={GetDistanceBetweenPositions=function(a,b)
+    local dx,dz=a[1]-b[1],a[3]-b[3]
+    return math.sqrt(dx*dx+dz*dz)
+end,IsTableEmpty=function(t) return not t or not next(t) end}
+local refbCombatDrop='M28ATrCmD'
+local function GetIslandPlateauAndLandZoneForTransportToTravelTo() return 99 end
+local aa=false
+local function IsThereAAInZone(t) return t.aa end
+local function DoesEnemyHaveAAThreatAlongPath() return aa end
+local function GetTerrainHeight() return 0 end
+local function GetSurfaceHeight() return 0 end
+M28UnitInfo.IsUnitValid=function(u) return not u.Dead end
+M28Team.refiLastFailedIslandAndZoneDropTime='failed'
+function M28Conditions.IsTargetNearActiveNukeTarget() return brain.nuke end
+function M28Conditions.IsLocationInPlayableArea() return true end
+function brain:GetUnitsAroundPoint(c,p,r,alliance) assert(alliance=='Ally') return {p.occupied} end
+function M28Map.GetPlayerStartPosition() return home end
+function M28Map.GetClosestPlateauOrZeroAndZoneToPosition(p) return p.plateau or 1,1 end
+M28Map.subrefPlateauLandZones='M28PlateauLandZones' M28Map.subrefLZTeamData='Subteam'
+M28Map.subrefPlateauIslandMexCount='M28IslandMexCount' M28Map.subrefLZIslandRef='Island'
+M28Map.reftClosestEnemyBase='ClosestEB' M28Map.subrefLZbCoreBase='ZCore'
+M28Map.subrefThreatEnemyStructureTotalMass='ESTM'
+local markers={{160,0,5,plateau=2},{177,0,135,plateau=3},{16,0,221,plateau=4}}
+M28Map.tMassPoints=markers
+M28Map.tAllPlateaus={}
+for i=1,4 do
+    local state={ClosestEB={600,0,480}}
+    M28Map.tAllPlateaus[i]={M28PlateauLandZones={{Subteam={state},Island=i}},M28IslandMexCount={[i]=i==1 and 4 or 1}}
+end
+""" + planner + """
+local function review()
+    tick=tick+11
+    return NemesisExpansionPlan(brain)
+end
+local route=review()
+test(route and route[3] and route[1].p~=route[3].p and route[2].p~=route[3].p,'three islands')
+local state=route[1].state
+for _,flag in {'ZCore','aa','ESTM'} do
+    state[flag]=1 test(not review(),flag) state[flag]=nil
+end
+markers[3].occupied=true test(not review(),'claimed') markers[3].occupied=nil
+markers[3].plateau=2 test(not review(),'same zone') markers[3].plateau=4
+aa=true test(not review(),'blocked crossing') aa=false
+brain.nuke=true test(not review(),'nuclear hazard') brain.nuke=nil
+M28Overseer.bNoRushActive=true test(not review(),'no rush') M28Overseer.bNoRushActive=false
+M28Map.bIsCampaignMap=true test(not review(),'campaign') M28Map.bIsCampaignMap=nil
+local a={UnitId='transport',GetAIBrain=function()return brain end,GetCargo=function()return {} end}
+route=review()
+route.expires=tick+100
+brain.NemesisLiftOrder=route
+local assign=GetIslandPlateauAndLandZoneForTransportToTravelTo
+a.M28ATrCmD=true test(assign(1,a)==99,'combat transport') a.M28ATrCmD=false
+test(assign(1,a)==1 and route.ship==a and a.NemesisLift==route,'tiny islands assemble over home')
+local other={UnitId='transport',GetAIBrain=a.GetAIBrain,GetCargo=a.GetCargo}
+test(assign(1,other)==99,'no duplicate purchase assignment')
+a.Dead=true
+test(assign(1,other)==99 and not brain.NemesisLiftOrder,'lost ship')
+tick=400 test(not review(),'opening ended')
+""")
+
     scatter=block(ai/'M28Orders.lua','local function extraStop(')
-    check(layout+' two stops', """
+    check(layout+' selective drops', """
 categories.COMMAND=0 categories.SUBCOMMANDER=0 categories.POD=0
 M28UnitInfo.refCategoryMex=7
 M28UnitInfo.IsUnitValid=function(u) return u and not u.Dead end
@@ -644,16 +715,22 @@ local pending
 local function ForkThread(fn,transport,u,owner) pending=function() fn(transport,u,owner) end end
 local function IssueTrackedClearCommands(unit) assert(unit==t) t.queue={} end
 local function IssueClearCommands(list) list[1].queue={} end
+local middle={260,0,0}
+local function IssueTransportUnload(list,p)
+    assert(list[1]==t and p==goal)
+    table.insert(t.queue,{commandType=24,x=p[1],z=p[3]})
+end
 local function IssueTransportUnloadSpecific(list,cat,p)
-    assert(p==midway and list[1]==t)
+    assert((p==midway or p==middle) and list[1]==t)
     if brain.refused then return end
-    for _,u in {t,a,b} do u.queue={{commandType=25}} end
+    t.queue={{commandType=25}}
+    for _,u in t.cargo do u.queue={{commandType=25}} end
     return true
 end
 local function IssueTrackedTransportUnload(u,p,d,q,r,o)
-    assert(u==t and p==goal)
+    assert(u==t and (p==goal or p==home or p==middle))
     if not q then u.queue={} end
-    table.insert(u.queue,{commandType=24})
+    table.insert(u.queue,{commandType=24,x=p[1],z=p[3]})
     return 'delivered'
 end
 """ + scatter + """
@@ -681,6 +758,56 @@ for _,k in {'SHmCr','HasDangEnemy','EUnitsTrav','EnA2GT','ECTotal'} do
 end
 for _,z in {1,2} do brain.aa=z test(not run(),'anti-air on leg') end
 brain.aa=nil area.Island=3 test(not run(),'wrong island')
+local c=make('worker')
+local blocked
+function M28Air.NemesisClearLeg(owner,origin,site)
+    assert(owner==brain)
+    return blocked~=site.point and blocked~='all'
+end
+function M28Air.NemesisReserveStop() return brain.reserve end
+local function start()
+    a.Attached=true b.Attached=true c.Attached=true
+    t.cargo={a,b,c}
+    a.queue={} b.queue={} c.queue={}
+    local sites={{point=midway},{point=middle},{point=goal,p=1,z=3,island=4},ship=t,expires=tick+70}
+    t.NemesisLift=sites brain.NemesisLiftOrder=sites
+    return run()
+end
+local function landed()
+    pending()
+    a.Attached=false
+    t.cargo={b,c}
+    table.remove(t.queue,1)
+end
+test(start() and a.queue[1] and not b.queue[1] and not c.queue[1],'one first passenger')
+test(not brain.NemesisLiftOrder and not t.NemesisLift,'one launch only')
+landed()
+NemesisNextStop(t,t.NemesisStops,t.queue)
+test(t.queue[1].commandType==25 and b.queue[1] and not c.queue[1] and t.queue[2].x==goal[1],'second passenger then final')
+pending()
+test(not b.queue[1] and not t.NemesisStops.nextSite,'no repeated second leg')
+for _,reason in {'rerouted','danger','other order','passenger busy','special micro'} do
+    assert(start())
+    landed()
+    if reason=='rerouted' then t.queue[1].x=400
+    elseif reason=='danger' then blocked=middle
+    elseif reason=='other order' then t.queue[2]={commandType=2}
+    elseif reason=='special micro' then c.M28UnitSpecialMicroActive=true
+    else c.queue={{commandType=2}} end
+    local saved=t.queue
+    NemesisNextStop(t,t.NemesisStops,t.queue)
+    test(t.queue==saved and t.queue[1].commandType==24,reason)
+    c.M28UnitSpecialMicroActive=nil blocked=nil
+end
+blocked=midway
+test(start() and t.NemesisStops.stop==middle and not t.NemesisStops.nextSite,'skip occupied first')
+blocked=middle
+test(start() and t.NemesisStops.stop==midway and not t.NemesisStops.nextSite,'skip unsafe second')
+brain.reserve={point=middle,p=1,z=3,island=4}
+test(start() and t.NemesisStops.nextSite and t.NemesisStops.finish==brain.reserve,'third stop after replacement')
+brain.reserve=nil
+blocked='all'
+test(not start() and t.queue[1].x==home[1],'return when all stops close')
 """)
 
 for layout,ai in (('standalone',root/'lua/AI'),('mixed',root/'hook/mods/m28-variant/lua/AI')):
