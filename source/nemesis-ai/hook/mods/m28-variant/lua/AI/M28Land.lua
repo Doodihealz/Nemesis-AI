@@ -38,8 +38,7 @@ do
             M28Orders.IssueTrackedClearCommands(u)
         end
     end
-    -- A second commander can draw fire from the exposed one. Against
-    -- a lone target keep normal range control and blast avoidance.
+    -- A second commander can draw fire from the exposed one.
     local function competingTarget(brain, contacts, target, point)
         for _, other in contacts do
             if other ~= target and Intel.Visible(brain,other)
@@ -49,12 +48,90 @@ do
         end
         return false
     end
+    -- Small T1 groups can keep shooting while moving across a lone ACU's
+    -- escape line. Only commit a group that already has clear shots.
+    local function intercept(brain,target,point,group,hp,now)
+        if now > 900 or not group[3] or group[9] or hp > target:GetHealth() then return end
+        local expires = brain.NemesisCutoffUntil and brain.NemesisCutoffUntil[target:GetEntityId()]
+        if expires and now >= expires and now < expires+12 then return end
+        local dps, continuing = 0, false
+        for _,u in group do
+            if not EntityCategoryContains(categories.TECH1,u.UnitId) then return end
+            local q = u[M28Orders.reftiLastOrders]
+            if q and q[1] and u.NemesisReliefOrder == q[1] then return end
+            if q and q[1] and q[1].NemesisConverge == brain and q[1].NemesisCutoff == target then
+                continuing = true
+            end
+            local gun = 0
+            for _,w in u:GetBlueprint().Weapon or {} do
+                if w.WeaponCategory == 'Direct Fire' then
+                    gun = math.max(gun,(w.Damage or 0)*(w.RateOfFire or 0))
+                end
+            end
+            if gun <= 0 then return end
+            dps = dps + gun
+        end
+        -- Six to start. Recheck net firepower as tanks take damage or
+        -- drop out of range. A smaller group can finish an existing run.
+        if not group[6] and not (continuing and expires and now < expires) then return end
+        if hp > 11*(dps-M28UnitInfo.GetUnitHealthRegenRate(target)) then return end
+        local cover = M28UnitInfo.refCategoryDangerousToLand + categories.SHIELD + categories.COMMAND
+        for _,other in brain:GetUnitsAroundPoint(cover,point,38,'Enemy') do
+            if other ~= target and Intel.Visible(brain,other) then return end
+        end
+        local plans = {}
+        local vx,_,vz = target:GetVelocity()
+        -- Velocity is per tick. Lead by at most 3.2 seconds or six map units.
+        local lead = math.min(32,6/math.max(0.01,math.sqrt(vx*vx+vz*vz)))
+        for i,u in group do
+            local p = u:GetPosition()
+            local d = math.max(1,M28Utilities.GetDistanceBetweenPositions(p,point))
+            local x,z = (point[1]-p[1])/d,(point[3]-p[3])/d
+            local side = math.mod(i,2)==0 and 4 or -4
+            local a,b = point[1]+x*4-z*side+vx*lead,point[3]+z*4+x*side+vz*lead
+            local goal = {a,0,b}
+            if not M28Conditions.IsLocationInPlayableArea(goal) then return end
+            goal[2] = GetTerrainHeight(a,b)
+            if GetSurfaceHeight(a,b) > goal[2]+0.1 or not u:CanPathTo(goal) then return end
+            plans[u] = goal
+        end
+        return plans
+    end
+
+    local function commit(u,brain,target,goal)
+        local old = u[M28Orders.reftiLastOrders]
+        local before = old and old[1]
+        if goal then
+            M28Orders.IssueTrackedMove(u,goal,3,false,'NemInterceptACU',false)
+        else
+            M28Orders.IssueTrackedAttack(u,target,false,'NemConvergeACU',false)
+        end
+        local q = u[M28Orders.reftiLastOrders]
+        local first = q and q[1]
+        if not first or q[2] then return false end
+        if goal then
+            local pos = first[M28Orders.subreftOrderPosition]
+            if first[M28Orders.subrefiOrderType] ~= M28Orders.refiOrderIssueMove or not pos
+                or M28Utilities.GetDistanceBetweenPositions(goal,pos) >= 3
+                or (first == before and (first.NemesisConverge ~= brain or first.NemesisCutoff ~= target)) then
+                return false
+            end
+            first.NemesisCutoff = target
+        elseif first[M28Orders.subrefiOrderType] ~= M28Orders.refiOrderIssueAttack
+            or first[M28Orders.subrefoOrderUnitTarget] ~= target then
+            return false
+        end
+        if first ~= before then first.NemesisConverge = brain end
+        return true
+    end
+
     function NemesisConvergeCommander(team, units, now)
         local brain = Owner(team,M28Team,M28Map,M28Overseer)
         if not brain or not brain.NemesisAI or not brain.M28AI or brain.BrainType ~= 'AI'
             or brain.NemesisPersonality ~= 'nemesisai' or brain.Human or brain.M28Easy
             or brain.NemesisFallback or brain.NemesisSeaUntil then return units end
-        local best, shooters, lowest = nil,nil,2400.01
+        local best, shooters, goals
+        local lowest = 2400.01
         local contacts = M28Team.tTeamData[team][M28Team.reftEnemyACUs] or {}
         for _, target in contacts do
             if units[2] and Intel.Visible(brain,target) and target:GetHealth() < lowest
@@ -76,11 +153,12 @@ do
                                     and first[M28Orders.subrefoOrderUnitTarget] == target then focusing=focusing+1 end
                             end
                         end
-                        -- A pair already firing may finish through a little regen.
-                        -- This is still an immediate in-range shot, never a chase.
-                        if group[2] and (hp <= 1800 or focusing >= 2)
-                            and competingTarget(brain,contacts,target,point) then
-                            best,shooters,lowest = target,group,hp
+                        if group[2] and (hp <= 1800 or focusing >= 2) then
+                            local split = competingTarget(brain,contacts,target,point)
+                            local plan = not split and intercept(brain,target,point,group,hp,now)
+                            if split or plan then
+                                best,shooters,lowest,goals = target,group,hp,plan
+                            end
                         end
                     end
                 end
@@ -95,19 +173,21 @@ do
         if best then
             accepted, count = {}, 0
             for _, u in shooters do
-                local old = u[M28Orders.reftiLastOrders]
-                local before = old and old[1]
-                M28Orders.IssueTrackedAttack(u,best,false,'NemConvergeACU',false)
-                local q = u[M28Orders.reftiLastOrders]
-                local first = q and q[1]
-                if first and not q[2] and first[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueAttack
-                    and first[M28Orders.subrefoOrderUnitTarget] == best then
+                if commit(u,brain,best,goals and goals[u]) then
                     accepted[u],count = true,count+1
-                    if first ~= before then first.NemesisConverge = brain end
                 end
             end
+            -- A rejected move invalidates the damage estimate for the pack.
+            if count < 2 or (goals and count < table.getn(shooters)) then
+                accepted = nil
+            elseif goals then
+                -- Independent zones can be intercepting different commanders.
+                local deadlines = brain.NemesisCutoffUntil or {}
+                local id = best:GetEntityId()
+                if now >= (deadlines[id] or 0) then deadlines[id] = now+16 end
+                brain.NemesisCutoffUntil = deadlines
+            end
         end
-        if count and count < 2 then accepted=nil end
         local remaining
         for i,u in units do
             if accepted and accepted[u] then

@@ -4,6 +4,25 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Intercepting isolated commanders in v460
+
+During the first 15 minutes, six to eight T1 tanks with clear shots can move across a wounded enemy commander's escape route. The tanks keep firing while they move. They alternate sides and lead the target by up to 3.2 seconds or six map units. The plan requires enough direct fire to overcome estimated regeneration and remove the remaining health in 11 seconds.
+
+The tanks return to ordinary control if they lose vision, see nearby combat support, lose a route, or put an allied commander inside the estimated death blast. A smaller group can continue an existing run while it still has the firepower. Each target has a 16-second limit and a 12-second cooldown. The existing two-commander focus rule and Nemesis's own ACU upgrade and pursuit decisions stay in place.
+
+| Enemy ACUs killed within 45 seconds | v459 | v460 |
+|---|---:|---:|
+| Painted Desert | 29/64 | 34/64 |
+| Icelands | 10/16 | 13/16 |
+| Valley Passage | 13/16 | 13/16 |
+| Total | 52/96 | 60/96 |
+
+Each pair used the same seed and starting fight against M28 AIx Rush in the headless engine. The test placed a wounded commander near five to eight tanks. Painted Desert covered every faction pairing. The other two maps used all four Nemesis factions against UEF. Ten outcomes improved and two declined. All friendly commanders survived. Both builds lost every tank in these close fights, costing 35,200 mass each across the 96 cases.
+
+By Nemesis faction, Cybran improved from 13 to 18 kills, Seraphim from 15 to 18 and Aeon from 4 to 5. UEF fell from 20 to 19. Each faction had 24 pairs. In 32 additional UEF pairs both versions scored 24 kills. The new rule activated in only one of the first 16 follow-ups and all 16 on open ground.
+
+The new maneuver stayed off in 24 paired safety tests and four ordinary ten-minute openings. The openings showed identical extractor counts, reclaim and combat mass trades. The tests measure the ability to finish a staged encounter. How often this happens in regular matches and how it affects win rates remain open questions.
+
 ## Recovering raided extractors in v459
 
 After a T1 land extractor falls, Nemesis can use a patrol already in sight of the pad to confirm a safe rebuild. It checks for nearby threats, visible enemy engineers, blocked terrain and construction reservations before assigning a local worker. With more than three pending losses the search radius falls from 72 to 46 map units. Each review can start at most three jobs. The opening escort plan still handles outnumbered starts for the first 12 minutes. New local recovery requests stop at minute 20 and expire after 150 seconds.
