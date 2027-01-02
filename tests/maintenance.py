@@ -156,8 +156,11 @@ local M28Utilities={GetDistanceBetweenPositions=function(a,b)return math.abs(a[1
 local categories={}
 local refActionBuildMex,refActionBuildHydro,refActionBuildMassStorage=1,2,14
 local refActionBuildSecondMassStorage,refActionBuildShield=63,29
-local function LandOwner()return true end
 local brain={NemesisAI=true,M28Team=2}
+local owner=brain
+local function LandOwner()return owner end
+local refActionBuildPower,refActionBuildSecondPower,refActionBuildThirdPower=4,10,20
+local function EntityCategoryGetUnitList(cat)return cat end
 local pos={0,0,0}
 local unit={GetPosition=function()return pos end}
 local land={10,0,0,pl=7,z=11}
@@ -194,6 +197,23 @@ check(id=='mex' and not p and calls==3,'existing navigation cell keeps native se
 pos.pl=nil pos.z=nil
 id,p=find(land)
 check(id=='mex' and p==land and calls==4,'explicit origin keeps native search')
+local pod={UnitId='xea3204'}
+function pod:GetAIBrain()return brain end
+function pod:CanBuild(id)return self.allowed==id end
+local function power(cat,act,override)
+    return GetBlueprintAndLocationToBuild(brain,pod,act,cat,50,nil,land,nil,nil,nil,nil,nil,nil,nil,override)
+end
+local options={'ueb1201','ueb1301'}
+check(not power(options,4) and not power(options,10) and not power(options,20) and calls==4,'pod cannot initiate these generators')
+pod.allowed='ueb1301'
+check(power(options,10)=='mex' and calls==5,'one capable option keeps the native search')
+pod.allowed=nil
+check(power(options,4,'ueb1101')=='mex' and power({},4)=='mex','explicit override and empty category keep native handling')
+owner=nil
+check(power(options,4)=='mex','preserve external army control')
+owner=brain
+pod.UnitId='uel0208'
+check(power(options,4)=='mex','ordinary engineer selection unchanged')
 """)
     order = engineer.index('    function NemesisTakeWreck(')
     helper = engineer.rfind('    local function lastOrder(worker)', 0, order)

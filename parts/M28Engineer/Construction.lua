@@ -1726,6 +1726,21 @@ do
     local locate = GetBlueprintAndLocationToBuild
     GetBlueprintAndLocationToBuild = function(brain, unit, action, category, radius, adjacency,
             origin, queued, neighbour, buildable, cheapest, zone, state, nested, blueprint)
+        -- A Kennel pod can assist a generator without being able to
+        -- start it. Decline only confirmed impossible power requests.
+        if unit and unit.UnitId == 'xea3204' and category and not blueprint and brain and brain.NemesisAI
+            and (action == refActionBuildPower or action == refActionBuildSecondPower or action == refActionBuildThirdPower)
+            and unit:GetAIBrain() == brain and LandOwner(brain.M28Team, M28Team, M28Map, M28Overseer) == brain then
+            local choices = EntityCategoryGetUnitList(category)
+            local unsupported = choices[1] ~= nil
+            for _, id in choices do
+                if unit:CanBuild(id) ~= false then
+                    unsupported = false
+                    break
+                end
+            end
+            if unsupported then return nil, nil end
+        end
         if brain and brain.NemesisAI and zone and not origin and not nested
             and (action == refActionBuildMex or action == refActionBuildHydro or action == refActionBuildMassStorage
                 or (not action and category and EntityCategoryContains(category, 'ueb1103') and EntityCategoryContains(categories.COMMAND, unit.UnitId)))

@@ -4,6 +4,29 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Recovering raided extractors in v459
+
+After a T1 land extractor falls, Nemesis can use a patrol already in sight of the pad to confirm a safe rebuild. It checks for nearby threats, visible enemy engineers, blocked terrain and construction reservations before assigning a local worker. With more than three pending losses the search radius falls from 72 to 46 map units. Each review can start at most three jobs. The opening escort plan still handles outnumbered starts for the first 12 minutes. New local recovery requests stop at minute 20 and expire after 150 seconds.
+
+Two fixes address simulation errors seen during testing. When the usual land lookup fails for a last-known contact, Nemesis can use the nearest reachable zone on the same plateau. This fallback leaves the shared map alone. UEF Kennel drones now decline generator requests when they cannot start any of the proposed blueprints.
+
+| Paired headless tests | v458 | v459 |
+|---|---:|---:|
+| Sites held after escorted raids | 304/629 | 310/629 |
+| Seconds of completed ownership across those sites | 31,516 | 31,695 |
+| Sites held continuously for all 90 samples | 225 | 225 |
+| Sites held against engineers alone | 119/129 | 119/129 |
+| Completed extractors in M28 opening tests | 338 | 337 |
+| Mass lost in those openings | 44,915 | 44,023 |
+| Enemy mass destroyed | 34,789 | 35,312 |
+| Mass reclaimed | 411,240 | 408,843 |
+
+The Painted Desert tests sent one Cybran engineer to each eligible expansion, with a Mantis escort in 18 paired waves and without one in four. Attacks began at 9:20 or 11:20 and ran for 90 seconds. With escorts, seven pairs improved, nine tied and two declined. The gain came from recovering lost positions. Continuous ownership was unchanged. Sites in each wave share defenders and economy. Two more waves ended around the attack trigger on both builds and were excluded.
+
+The M28 rows sum 11 valid pairs of 11:30 openings against Cybran M28 AIx Rush on Painted Desert and Icelands. Nemesis completed 14 of 16 runs cleanly, up from 11. Three v458 land-zone failures finished cleanly in v459. Two other seeds still failed on both builds. Only runs with valid scores on both builds contribute to the totals.
+
+The six pairs used to choose the search radius went from 184 to 187 completed extractors. The five fresh pairs went from 154 to 150, with two declines on Icelands and three ties. Combat trades improved in aggregate, but the extra territory seen in scripted raids did not carry over consistently to M28 openings. These tests ended before match outcomes were known.
+
 ## Targeting and engineer fixes in v458
 
 Two silos could overwrite each other's targeting helpers during a wait. Each launcher now keeps its calculations local. In an interleaved test, both launchers fired at their own targets, up from one of two. Defensive strikes now use the selected plateau and zone to refine their aim, including over water.

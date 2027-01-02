@@ -306,14 +306,22 @@ do
     local lost = OnMexDeath
     OnMexDeath = function(p, id, serial, army, complete, duplicate)
         local brain = ArmyBrains[army]
-        if brain and brain.NemesisOutnumbered and complete and not duplicate and p and __blueprints[id]
-            and EntityCategoryContains(categories.TECH1, id) and GetGameTimeSeconds() < 720
+        if brain and complete and not duplicate and p and __blueprints[id] and EntityCategoryContains(categories.TECH1, id)
             and GetTerrainHeight(p[1],p[3]) >= GetSurfaceHeight(p[1],p[3]) then
-            local sites = brain.NemesisLostMex or {}
-            brain.NemesisLostMex = sites
-            local key = math.floor(p[1] * 2 + 0.5) * 32768 + math.floor(p[3] * 2 + 0.5)
             local now = GetGameTimeSeconds()
-            sites[key] = {p = p, id = id, expires = now + 150, retry = now + 4}
+            local sites
+            -- Preserve the opening escort plan and its own release deadline.
+            if brain.NemesisOutnumbered and now < 720 then
+                sites = brain.NemesisLostMex or {}
+                brain.NemesisLostMex = sites
+            elseif now < 1200 and brain.NemesisAI and brain.NemesisPersonality == 'nemesisai' and not brain.Human then
+                sites = brain.NemesisRaidSites or {}
+                brain.NemesisRaidSites = sites
+            end
+            if sites then
+                local key = math.floor(p[1] * 2 + 0.5) * 32768 + math.floor(p[3] * 2 + 0.5)
+                sites[key] = {p = p, id = id, expires = now + 150, retry = now + 4}
+            end
         end
         return lost(p, id, serial, army, complete, duplicate)
     end

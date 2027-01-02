@@ -37,3 +37,52 @@ do
         return refreshWater(team, refresh, nearestOnly)
     end
 end
+
+-- The pathing override can be recorded at the moving unit instead of
+-- its last sighting. Resolve only the missing contact, without caching
+-- a guess on the shared grid or changing another observer's result.
+do
+    local lookup = GetPathingOverridePlateauAndLandZone
+    local map = getfenv(1)
+    local owner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+
+    local function contactZone(point, unit)
+        local observer
+        -- Each team records its own position vector. Equality by coordinates
+        -- would conflate teams that saw a unit in the same place.
+        for team, position in unit[M28UnitInfo.reftLastKnownPositionByTeam] or {} do
+            if position == point then
+                if observer then return end
+                observer = team
+            end
+        end
+        if not observer or not owner(observer, M28Team, map, M28Overseer)
+            or not EntityCategoryContains(categories.LAND, unit.UnitId)
+            or point[2] <= iMapWaterHeight or GetTerrainHeight(point[1], point[3]) <= iMapWaterHeight then return end
+        local hover = NavUtils.GetLabel(refPathingTypeHover, point)
+        local region = (hover or 0) > 0 and tAllPlateaus[hover]
+        local zones = region and region[subrefPlateauLandZones]
+        if not zones or (NavUtils.GetLabel(refPathingTypeLand, point) or 0) <= 0 then return end
+        local best, span
+        for id, data in zones do
+            local mid = data[subrefMidpoint]
+            if id > 0 and mid then
+                local d = VDist2(point[1], point[3], mid[1], mid[3])
+                if (not best or d < span or (d == span and id < best))
+                    and NavUtils.CanPathTo(refPathingTypeLand, point, mid) then
+                    best, span = id, d
+                end
+            end
+        end
+        if best then return hover, best end
+    end
+
+    GetPathingOverridePlateauAndLandZone = function(point, strict, unit)
+        local plateau, zone = lookup(point, strict, unit)
+        if not zone and strict and unit then
+            local alt, reachable = contactZone(point, unit)
+            if reachable then return alt, reachable end
+        end
+        return plateau, zone
+    end
+end

@@ -2086,10 +2086,71 @@ tick=300
 local function lostAt(army,complete,duplicate)
     assert(OnMexDeath(p,'worker',1,army,complete,duplicate)=='native')
 end
-lostAt(1,true) -- duel
-brain.NemesisOutnumbered=true
+-- A raid is a short opportunity, not a reason to send the army back.
+do
+    local function review(t)
+        tick=t
+        if brain.NemesisRaidSites then reviewRaidSites(brain,1,t) end
+    end
+    categories.MOBILE=screen
+    lostAt(2,true) lostAt(1,false) lostAt(1,true,true)
+    brain.Human=true lostAt(1,true) brain.Human=nil
+    test(calls==4 and not brain.NemesisRaidSites,'ignore foreign, incomplete, repeated and player losses')
+    lostAt(1,true) lostAt(1,true)
+    test(calls==6 and brain.NemesisRaidSites and not brain.NemesisLostMex,'duel uses local observers only')
+    tank.x=12 builder.x=50
+    review(302)
+    test(commands==0,'wait after the loss')
+    brain.remote=true review(304) brain.remote=false
+    tank.x=27 review(308) tank.x=12
+    tank.state='Attached' review(312) tank.state=nil
+    brain.ridge=true review(316) brain.ridge=nil
+    brain.danger=10 review(320) brain.danger=nil
+    brain.identified=true review(324) brain.identified=false
+    brain.occupied=true review(328) brain.occupied=false
+    builder.x=82 review(332) builder.x=50
+    brain.danger=30 review(336) brain.danger=nil
+    builder.busy=true review(340) builder.busy=false
+    test(commands==0,'require vision, clear approach, vacant pad and available local worker')
+    brain.reject=true review(344) brain.reject=false
+    review(345) review(346)
+    test(commands==1 and tracked==0 and brain.NemesisRaidSites,'retry refused job without order spam')
+    review(348) review(352)
+    test(commands==2 and tracked==1 and not brain.NemesisRaidSites and advances==0,'one accepted rebuild, no tank orders')
+    lostAt(1,true) brain.rebuilt=true review(356) brain.rebuilt=false
+    test(not brain.NemesisRaidSites and commands==2,'respect allied construction')
+    lostAt(1,true) review(506)
+    test(not brain.NemesisRaidSites and commands==2,'expire old raid markers')
+    lostAt(1,true) M28Map.bIsCampaignMap=true review(510) M28Map.bIsCampaignMap=nil
+    test(not brain.NemesisRaidSites and commands==2,'release on lost team authority')
+    brain.NemesisOutnumbered=true tick=720 lostAt(1,true)
+    test(brain.NemesisRaidSites and not brain.NemesisLostMex,'later losses use only local recovery')
+    brain.NemesisFallback=true review(724) brain.NemesisFallback=nil
+    tick=1200 lostAt(1,true)
+    test(not brain.NemesisRaidSites,'no new raid jobs after the opening and midgame')
+    -- Isolate the order budget from the number of free builders.
+    local originalRebuild, issued = rebuild, {}
+    rebuild=function(b,s,t,extended)
+        assert(not issued[s.p] and extended==(t==880))
+        issued[s.p]=t
+        s.builder={}
+        commands=commands+1
+    end
+    tick=870
+    for i=1,10 do OnMexDeath({8+i,1,10},'worker',i,1,true,false) end
+    review(874) review(874) review(875)
+    test(commands==5 and brain.NemesisRaidSites,'three orders max per review')
+    review(876) review(878)
+    test(commands==11 and brain.NemesisRaidSites,'keep trips short during a burst')
+    review(880)
+    test(commands==12 and not brain.NemesisRaidSites,'allow a longer trip for last isolated loss')
+    rebuild=originalRebuild
+    calls,commands,tracked,tick=0,0,0,300
+    builder.x,builder.job,builder.M28OrdersLastOrders,builder.M28OrdersCount,builder.M28EngAssignedAction=nil,nil,nil,nil,nil
+    tank.x,categories.MOBILE,brain.NemesisRaidCheck=nil,nil,nil
+end
 lostAt(2,true) lostAt(1,false) lostAt(1,true,true)
-test(calls==4 and not brain.NemesisLostMex,'native callback always runs, irrelevant events ignored')
+test(calls==3 and not brain.NemesisLostMex,'native callback always runs, irrelevant events ignored')
 lostAt(1,true)
 brain.NemesisSiteCheck=500
 local function run(t)tick=t reviewLostMex(brain,1,t)end

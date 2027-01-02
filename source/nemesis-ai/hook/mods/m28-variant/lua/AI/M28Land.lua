@@ -1540,6 +1540,59 @@ do
         return span <= 14 or safeApproach(brain, start, p, span)
     end
 
+    -- A local patrol can confirm a raid has passed without redirecting
+    -- any tanks. Leave occupied sites to combat and normal expansion.
+    local function clearRaidSite(brain, p)
+        for _, u in brain:GetUnitsAroundPoint(categories.LAND * categories.MOBILE, p, 18, 'Ally') do
+            if observing(brain, u, p) and not brain:CheckBlockingTerrain(u:GetPosition(), p, 'none') then
+                if exposed(brain, p) then return false end
+                for _, enemy in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryEngineer, p, 18, 'Enemy') do
+                    if seenContact(brain, enemy) then return false end
+                end
+                return true
+            end
+        end
+        return false
+    end
+
+    local function reviewRaidSites(brain, team, now)
+        if now < (brain.NemesisRaidCheck or 0) then return end
+        brain.NemesisRaidCheck = now + 2
+        local sites = brain.NemesisRaidSites
+        if brain.NemesisFallback or brain.NemesisSeaUntil or LandOwner(team, M28Team, M28Map, M28Overseer) ~= brain then
+            brain.NemesisRaidSites = nil
+            return
+        end
+        -- Longer trips are useful after an isolated loss. When several
+        -- sites fall together, keep builders close to their own front.
+        local limit, pending = 3, 0
+        for _, site in sites do
+            if now < site.expires then
+                pending = pending + 1
+                if pending > limit then break end
+            end
+        end
+        local orders = 0
+        for key, site in sites do
+            if now >= site.expires then
+                sites[key] = nil
+            elseif now >= site.retry and orders < limit then
+                site.retry = now + 3
+                if brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex, site.p, 1, 'Ally')[1] then
+                    sites[key] = nil
+                elseif clearRaidSite(brain, site.p) then
+                    rebuild(brain, site, now, pending <= limit)
+                    if site.builder then
+                        -- The engineer's tracked queue owns the job from here.
+                        sites[key] = nil
+                        orders = orders + 1
+                    end
+                end
+            end
+        end
+        if M28Utilities.IsTableEmpty(sites) then brain.NemesisRaidSites = nil end
+    end
+
     local function reviewLostMex(brain, team, now)
         local sites = brain and brain.NemesisLostMex
         if not sites or now < (brain.NemesisLostMexCheck or 0) then return end
@@ -1644,6 +1697,7 @@ do
 
     local manageFront=ManageAllLandZones
     ManageAllLandZones=function(brain,team,minor,cycle)
+        if brain and brain.NemesisRaidSites then reviewRaidSites(brain, team, GetGameTimeSeconds()) end
         if brain and brain.NemesisLostMex then reviewLostMex(brain,team,GetGameTimeSeconds()) end
         if brain and brain.NemesisPass and brain.NemesisAI then brain.NemesisPass.tankRally=tankRally end
         if brain and brain.NemesisPass then counterBattery(brain,team,GetGameTimeSeconds()) end
