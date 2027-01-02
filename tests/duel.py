@@ -547,6 +547,7 @@ end
 local u,t=make('worker'),make('project')
 t.fraction=0.25
 function brain:GetEconomyStored(k) return self[k] or 8000 end
+function brain:GetEconomyStoredRatio(k) return 0.5 end
 function brain:GetEconomyTrend(k) return self.trend or 0 end
 function brain:GetUnitsAroundPoint() return {t} end
 local assigned=0

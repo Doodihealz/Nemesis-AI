@@ -90,24 +90,36 @@ M28Map={subrefPlateauLandZones='M28PlateauLandZones',subrefMidpoint='Midpoint',
     subrefPondWaterZones='PondWZ',subrefAdjacentLandZones='WZAdjLZ',subrefWPlatAndLZNumber=1,
     subrefWZThreatEnemyAntiNavy='EnANav',subreftoAmphibiousConsolInWater='WZACUni',
     subrefWZOtherWaterZones='WZOthWZ',subrefWZAWZRef=1,refiEnemyAirToGroundThreat='EnA2GT',
-    subrefbPacifistArea='PacAre'}
+    subrefbPacifistArea='PacAre',subrefPondWZCount='PWZCount',subrefWZTeamData='PWZTeam',
+    subrefTEnemyUnits='Enemies',subrefbEnemiesInThisOrAdjacentWZ='EnInAdjWZ',
+    subrefTThreatEnemyCombatTotal='ECTotal'}
 M28UnitInfo={refbUnitStuckAlternating='M28UnitStckAlt',refbSpecialMicroActive='M28UnitSpecialMicroActive',
-    refiAntiNavyRange='M28UANR',refCategoryAmphibious=7}
+    refiAntiNavyRange='M28UANR',refCategoryAmphibious=7,refCategoryAmphibiousCombat=11,
+    refbTreatAmphibiousUnitAsSubmarine='M28NvC'}
 M28Orders={reftiLastOrders='M28OrdersLastOrders',refiOrderIssueMove=1,subrefiOrderType=1,subreftOrderPosition=2}
 M28Conditions,M28Team,M28Overseer={},{},{}
-categories={LAND=2,EXPERIMENTAL=3,MOBILE=5}
+categories={LAND=2,EXPERIMENTAL=3,MOBILE=5,COMMAND=13,SUBCOMMANDER=17,ENGINEER=19,NAVAL=23}
+refiCurrentAssignmentWaterZone='M28WZCurAssign'
+refbPrevCyclePatrollingForEnemyFactory='M28NPtP'
+M28Orders.refiOrderIssueAggressiveMove=4
+M28Map.tiPondByWaterZone={1}
 local now,owner,native,issued,pathCalls=0,true,0,0,0
+local nativeSubs,nativeReturn
 local dry,blocked,detour,nuked,sameLabel,canPath=true,false,false,false,true,true
 local refused=false
 local mode='consolidate'
 local b={NemesisAI=true,M28Team=1}
 local safe={}
 local land={[M28Map.subrefMidpoint]={100,0,0}}
-local data={[M28Map.subrefAdjacentLandZones]={{[M28Map.subrefWPlatAndLZNumber]={1,1}}}}
+local data={[M28Map.subrefAdjacentLandZones]={{[M28Map.subrefWPlatAndLZNumber]={1,1}}},
+    [M28Map.subrefMidpoint]={0,0,0}}
 local state={[M28Map.reftClosestEnemyBase]={200,0,0}}
+data[M28Map.subrefWZTeamData]={[1]=state}
 M28Map.tAllPlateaus={{[M28Map.subrefPlateauLandZones]={land}}}
-M28Map.tPondDetails={{[M28Map.subrefPondWaterZones]={data}}}
+M28Map.tPondDetails={{[M28Map.subrefPondWaterZones]={data},[M28Map.subrefPondWZCount]=1}}
 function M28Map.GetLandOrWaterZoneData(p)return land,safe end
+function M28Map.GetWaterZoneFromPosition(p)return p[1]<80 and 1 or nil end
+function LandOwner()return owner end
 function GetGameTimeSeconds()return now end
 function GetTerrainHeight(x,z)return (dry and x>=80) and 1 or -10 end
 function GetSurfaceHeight()return 0 end
@@ -115,9 +127,14 @@ function M28Conditions.IsLocationInPlayableArea()return true end
 function M28Conditions.IsTargetNearActiveNukeTarget()return nuked end
 function M28UtilitiesDistance(a,b)local x,z=a[1]-b[1],a[3]-b[3] return math.sqrt(x*x+z*z)end
 M28Utilities={GetDistanceBetweenPositions=M28UtilitiesDistance}
+function M28Utilities.IsTableEmpty(t)return not t or not next(t)end
 function M28UnitInfo.IsUnitValid(u)return not u.Dead end
 function M28UnitInfo.GetUnitPathingType()return 'Amphibious' end
-function EntityCategoryContains(c,id)return id=='ual0401' end
+function EntityCategoryContains(c,id)
+    if id=='ual0401' then return c==7 or c==30 end
+    local walker=11*2-3-13-17-19-23
+    return id=='xrl0305' and (c==7 or c==walker)
+end
 NavUtils={GetLabel=function(layer,p)return sameLabel and 1 or (p[1]>80 and 2 or 1)end,
     PathTo=function(layer,start,p)
         pathCalls=pathCalls+1
@@ -141,6 +158,10 @@ function MoveUnassignedLandUnits(d,s,pond,zone,team,units)
             table.insert(s[M28Map.subreftoAmphibiousConsolInWater],u)
         end
     end
+end
+function ConsiderOrdersForUnitsWithNoTarget(d,pond,zone,team,subs,combat,missiles)
+    nativeSubs=subs
+    return nativeReturn
 end
 local function unit()
     local u={UnitId='ual0401',pos={0,0,0},hp=100,layer='Seabed',brain=b}
@@ -233,6 +254,121 @@ local z=unit()
 step(z,400)
 step(z,430)
 assert(not z.NemesisShore,'interrupted observations cannot mature')
+local function walker()
+    local v=unit()
+    v.UnitId='xrl0305'
+    v[M28UnitInfo.refiAntiNavyRange]=20
+    v[M28UnitInfo.refbTreatAmphibiousUnitAsSubmarine]=true
+    v[refiCurrentAssignmentWaterZone]=1
+    v.idle=true
+    return v
+end
+local function noTarget(v,t)
+    now=t
+    return ConsiderOrdersForUnitsWithNoTarget(data,1,1,1,{v},{},{})
+end
+local brick=walker()
+local old=unit()
+nativeReturn={old}
+assert(noTarget(brick,500)[1]==old and nativeSubs[1]==brick,'native return preserved before timeout')
+noTarget(brick,504)
+local released=noTarget(brick,508)
+assert(table.getn(released)==2 and released[1]==old and released[2]==brick,'released walker merged with native return')
+assert(not nativeSubs[1] and not brick[M28UnitInfo.refbTreatAmphibiousUnitAsSubmarine],
+    'quiet pond releases stale submarine assignment')
+nativeReturn=nil
+local count=issued
+for t=510,528,6 do step(brick,t)end
+assert(issued==count+1 and brick.NemesisShore,'torpedo capable conventional consolidator reaches shore')
+local function keepNaval(config,undo,reason)
+    local v=walker()
+    config(v)
+    noTarget(v,600)
+    noTarget(v,604)
+    noTarget(v,608)
+    assert(nativeSubs[1]==v and v[M28UnitInfo.refbTreatAmphibiousUnitAsSubmarine],reason)
+    undo(v)
+end
+keepNaval(function(v)v.UnitId='ues0401'end,function()end,'genuine naval hull remains naval')
+keepNaval(function(v)v[refiCurrentAssignmentWaterZone]=2 end,function()end,'another zone owns the unit')
+keepNaval(function(v)v.idle=false v.pos={20,0,0}end,function()end,'active crossing remains native')
+keepNaval(function()state[M28Map.subrefTEnemyUnits]={old}end,
+    function()state[M28Map.subrefTEnemyUnits]=nil end,'current naval contact remains native')
+keepNaval(function()state[M28Map.subrefbEnemiesInThisOrAdjacentWZ]=true end,
+    function()state[M28Map.subrefbEnemiesInThisOrAdjacentWZ]=nil end,'adjacent combat remains native')
+keepNaval(function()state[M28Map.subrefTThreatEnemyCombatTotal]=20 end,
+    function()state[M28Map.subrefTThreatEnemyCombatTotal]=nil end,'naval threat remains native')
+keepNaval(function()M28Map.tPondDetails[1][M28Map.subrefPondWZCount]=4 end,
+    function()M28Map.tPondDetails[1][M28Map.subrefPondWZCount]=1 end,'large pond remains native')
+local other={[M28Map.subrefWZTeamData]={[1]={[M28Map.subrefTEnemyUnits]={old}}}}
+keepNaval(function()M28Map.tPondDetails[1][M28Map.subrefPondWaterZones][2]=other
+        M28Map.tPondDetails[1][M28Map.subrefPondWZCount]=2 end,
+    function()M28Map.tPondDetails[1][M28Map.subrefPondWaterZones][2]=nil
+        M28Map.tPondDetails[1][M28Map.subrefPondWZCount]=1 end,'contact elsewhere in pond remains native')
+local stalled=walker()
+stalled.idle=false
+stalled.M28OrdersLastOrders={{[M28Orders.subrefiOrderType]=1,[M28Orders.subreftOrderPosition]={0,0,0}}}
+noTarget(stalled,650)
+noTarget(stalled,654)
+local handed=noTarget(stalled,658)
+assert(handed and handed[1]==stalled and not nativeSubs[1],'stalled local move returns land handoff')
+local untouched=unit()
+untouched.UnitId='ues0401'
+local mixed=walker()
+local tail=unit()
+tail.UnitId='ues0401'
+for t=660,668,4 do
+    now=t
+    handed=ConsiderOrdersForUnitsWithNoTarget(data,1,1,1,{untouched,mixed,tail},{},{})
+end
+assert(handed and handed[1]==mixed and nativeSubs[1]==untouched and nativeSubs[2]==tail,
+    'partition preserves native submarine order on both sides of release')
+local moving=walker()
+noTarget(moving,700)
+moving.pos={12,0,0}
+noTarget(moving,704)
+noTarget(moving,708)
+assert(nativeSubs[1]==moving,'movement resets stale assignment timer')
+local transfer=walker()
+noTarget(transfer,720)
+transfer.brain={NemesisAI=true,M28Team=2}
+noTarget(transfer,724)
+noTarget(transfer,728)
+assert(nativeSubs[1]==transfer,'transferred unit is not released by former team')
+local patrol=walker()
+patrol.idle=false
+patrol[refbPrevCyclePatrollingForEnemyFactory]=true
+patrol.M28OrdersLastOrders={{4,{10,0,0}},{4,{20,0,0}}}
+noTarget(patrol,730)
+patrol.pos={12,0,0}
+noTarget(patrol,734)
+patrol.pos={24,0,0}
+handed=noTarget(patrol,738)
+assert(handed and handed[1]==patrol,'a circling factory search is not a useful crossing')
+keepNaval(function(v)
+    v.idle=false v[refbPrevCyclePatrollingForEnemyFactory]=true
+    v.M28OrdersLastOrders={{4,{10,0,0}},{1,{100,0,0}}}
+end,function()end,'preserve a queued landfall')
+keepNaval(function(v)
+    v.idle=false v[refbPrevCyclePatrollingForEnemyFactory]=true
+    v.M28OrdersLastOrders={{3,{10,0,0}}}
+end,function()end,'preserve explicit attacks')
+assert(NemesisSkipPondSupport(1,1),'uncontested small pond rejects a stale reinforcement request')
+state[M28Map.subrefTEnemyUnits]={old}
+assert(not NemesisSkipPondSupport(1,1),'real target still permits reinforcement')
+state[M28Map.subrefTEnemyUnits]=nil
+local interrupted=walker()
+noTarget(interrupted,740)
+noTarget(interrupted,744)
+state[M28Map.subrefTEnemyUnits]={old}
+noTarget(interrupted,746)
+state[M28Map.subrefTEnemyUnits]=nil
+noTarget(interrupted,748)
+assert(nativeSubs[1]==interrupted and interrupted[M28UnitInfo.refbTreatAmphibiousUnitAsSubmarine],
+    'brief naval contact resets the quiet waiting interval')
+noTarget(interrupted,752)
+handed=noTarget(interrupted,756)
+assert(handed and handed[1]==interrupted,'fresh uninterrupted interval eventually releases walker')
 M28Orders.bDontConsiderCombinedArmy=false
 rejects(function()end,function()end,'inactive combined army unit')
 print('PASS shore staging, crossing ownership, hazards and bounded retries')

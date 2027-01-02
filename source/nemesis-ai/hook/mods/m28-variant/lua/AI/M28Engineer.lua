@@ -1941,6 +1941,73 @@ do
         return available,assigned
     end
 
+    -- Full storage near the army limit cannot buy many more units. Finish
+    -- an existing major investment with genuinely spare, in-range labor.
+    local function surplus(brain,team,state,spares,now)
+        if now<1200 or now<(brain.NemesisSurplusAfter or 0)
+            or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain
+            or brain:GetEconomyStoredRatio('MASS')<0.9 or brain:GetEconomyStoredRatio('ENERGY')<0.9
+            or brain:GetEconomyTrend('MASS')<0 or brain:GetEconomyTrend('ENERGY')<0 then return end
+        local army=brain:GetArmyIndex()
+        local cap=GetArmyUnitCap(army)
+        if not cap or cap<=0 or GetArmyUnitCostTotal(army)<cap*0.9 then return end
+        for tech=3,2,-1 do
+            -- Rotate through large reserve pools without scanning every
+            -- engineer for nearby projects on each allocation pass.
+            local crew=spares[tech] or {}
+            local size=table.getn(crew)
+            local cursor=tech==3 and 'NemesisNextT3Assist' or 'NemesisNextT2Assist'
+            local start=state[cursor] or 0
+            for offset=0,math.min(size,4)-1 do
+                local index=math.mod(start+offset,size)+1
+                state[cursor]=index
+                local u=crew[index]
+                if eligible(u,brain,now) then
+                    local origin=u:GetPosition()
+                    if NemesisBuilderExposed(brain,origin,40,22,4)
+                        or M28Conditions.IsTargetNearActiveNukeTarget(origin,team,65) then continue end
+                    local best,score
+                    for _,t in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryExperimentalLevel,origin,36,'Ally') do
+                        if not M28UnitInfo.IsUnitValid(t) or t:GetAIBrain()~=brain or t:GetFractionComplete()>=1
+                            or t:GetFractionComplete()<=0 or t:IsPaused() or t:IsUnitState('Upgrading')
+                            or t:IsUnitState('BeingUpgraded') or t:IsUnitState('Reclaiming')
+                            or t[refbDontIncludeAsPartCompleteBuildingForConstruction]
+                            or t[M28Building.refoGameEnderBeingShielded] then continue end
+                        local point=t:GetPosition()
+                        local reach=BuildReach(u,t.UnitId)
+                        if not reach or M28Utilities.GetDistanceBetweenPositions(origin,point)>reach-0.5
+                            or not M28Conditions.IsLocationInPlayableArea(point)
+                            or NemesisBuilderExposed(brain,point,40,22,4)
+                            or M28Conditions.IsTargetNearActiveNukeTarget(point,team,65) then continue end
+                        local helpers,seen=0,{}
+                        local function count(worker)
+                            if not seen[worker] and M28UnitInfo.IsUnitValid(worker) and not worker:IsIdleState()
+                                and not worker:IsPaused() then seen[worker]=true helpers=helpers+1 end
+                        end
+                        for _,worker in t:GetGuards() or {} do count(worker) end
+                        for _,worker in t.Repairers or {} do count(worker) end
+                        for _,worker in t[M28Orders.toUnitsOrderedToRepairThis] or {} do count(worker) end
+                        if helpers>=4 or not import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua')
+                            .CanFundOptionalBuild(brain,u,t.UnitId,12,350,1700) then continue end
+                        local fraction=t:GetFractionComplete()
+                        if not score or fraction>score then best,score=t,fraction end
+                    end
+                    if best then
+                        M28Orders.IssueTrackedRepair(u,best,false,'NemSurplus',false)
+                        local list=u[M28Orders.reftiLastOrders]
+                        local order=list and list[1]
+                        if order and order[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueRepair
+                            and order[M28Orders.subrefoOrderUnitTarget]==best and u:GetCommandQueue()[1] then
+                            TrackEngineerAction(u,refActionRepairUnit,false,100,nil,nil,true)
+                            brain.NemesisSurplusAfter=now+4
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     local function project(brain,u,team,allowFactory)
         local origin=u:GetPosition()
         if M28Conditions.IsTargetNearActiveNukeTarget(origin,team,65)
@@ -2294,6 +2361,7 @@ do
                 if budget==0 then break end
             end
         end
+        if surplus(brain,team,state,spares,now) then return end
         if outpost(brain,team,plateau,data,state,spares,now) then return end
         if now<600 or not LandDuel(brain,M28Team,M28Map,M28Overseer,true) then return end
         local mass=brain:GetEconomyStored('MASS')

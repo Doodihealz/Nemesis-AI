@@ -152,24 +152,125 @@ do
     local unassignedLand = MoveUnassignedLandUnits
     local shorePolicy = import('/mods/nemesis-ai/lua/AI/NemesisExperimental.lua')
     local shoreHulls = categories.LAND * categories.EXPERIMENTAL * categories.MOBILE
+    -- A temporary anti-ship assignment can outlast every target in an
+    -- isolated pond. Look across the entire pond, including adjoining zones.
+    local walkers = M28UnitInfo.refCategoryAmphibiousCombat * categories.LAND
+        - categories.EXPERIMENTAL - categories.COMMAND - categories.SUBCOMMANDER - categories.ENGINEER - categories.NAVAL
+    local function quietPond(pond,team)
+        local info = M28Map.tPondDetails[pond]
+        local count = info and info[M28Map.subrefPondWZCount]
+        if not count or count < 1 or count > 3 then return false end
+        local checked = 0
+        for _,area in info[M28Map.subrefPondWaterZones] or {} do
+            local teams = area[M28Map.subrefWZTeamData]
+            local state = teams and teams[team]
+            if not state or area[M28Map.subrefbPacifistArea]
+                or state[M28Map.subrefbEnemiesInThisOrAdjacentWZ]
+                or not M28Utilities.IsTableEmpty(state[M28Map.subrefTEnemyUnits])
+                or (state[M28Map.subrefWZThreatEnemyAntiNavy] or 0)>0
+                or (state[M28Map.subrefTThreatEnemyCombatTotal] or 0)>0 then return false end
+            checked = checked+1
+        end
+        return checked==count
+    end
+
+    -- Ignore stale requests for an entire land formation to reinforce
+    -- empty water. Other brains retain the original support decision.
+    function NemesisSkipPondSupport(pond,team)
+        return quietPond(pond,team) and LandOwner(team,M28Team,M28Map,M28Overseer)
+    end
+
     local function shoreOrder(u)
         local orders = u[M28Orders.reftiLastOrders]
         return orders and orders[1]
     end
-    local function shoreEligible(u,team)
+    local function shoreEligible(u,team,quiet)
         return M28UnitInfo.IsUnitValid(u) and not u:BeenDestroyed()
-            and EntityCategoryContains(shoreHulls,u.UnitId)
+            and ((EntityCategoryContains(shoreHulls,u.UnitId) and (u[M28UnitInfo.refiAntiNavyRange] or 0)==0)
+                or (quiet and EntityCategoryContains(walkers,u.UnitId)))
             and EntityCategoryContains(M28UnitInfo.refCategoryAmphibious,u.UnitId)
             and u:GetAIBrain().M28Team == team
             and shorePolicy.Allowed(u:GetAIBrain(),M28Team,M28Map,M28Overseer)
             and (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
-            and (u[M28UnitInfo.refiAntiNavyRange] or 0) == 0
             and u:GetFractionComplete() == 1 and u:GetHealth() > u:GetMaxHealth()*0.25
             and not u.NemesisRecovery and not u[M28UnitInfo.refbSpecialMicroActive]
             and not u[M28UnitInfo.refbUnitStuckAlternating]
             and not u:IsUnitState('Attached') and not u:IsUnitState('TransportLoading')
             and not u:IsUnitState('Building') and not u:IsUnitState('Upgrading')
             and u:GetCurrentLayer() ~= 'Land'
+    end
+    local function waitingInWater(u,zone)
+        -- A factory-search patrol writes a queue of aggressive moves every
+        -- cycle. It can circle forever without ever entering the idle state.
+        if u:IsIdleState() then return true end
+        if u[refbPrevCyclePatrollingForEnemyFactory] and shoreOrder(u) then
+            for _,cmd in u[M28Orders.reftiLastOrders] do
+                local kind=cmd[M28Orders.subrefiOrderType]
+                if kind~=M28Orders.refiOrderIssueAggressiveMove and kind~=M28Orders.refiOrderIssueMove then
+                    return false
+                end
+                local p=cmd[M28Orders.subreftOrderPosition]
+                local dest=p and M28Map.GetWaterZoneFromPosition(p)
+                if not dest or M28Map.tiPondByWaterZone[dest]~=M28Map.tiPondByWaterZone[zone] then return false end
+            end
+            return true
+        end
+        local order = shoreOrder(u)
+        local target = order and order[M28Orders.subreftOrderPosition]
+        return target and order[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueMove
+            and not u[M28Orders.reftiLastOrders][2]
+            and M28Map.GetWaterZoneFromPosition(target)==zone
+    end
+
+    local function stranded(u,team,pond,zone,now)
+        if not u[M28UnitInfo.refbTreatAmphibiousUnitAsSubmarine]
+            or u[refiCurrentAssignmentWaterZone]~=zone or not EntityCategoryContains(walkers,u.UnitId)
+            or not shoreEligible(u,team,true) or not waitingInWater(u,zone) then
+            if u.NemesisPondWait then u.NemesisPondWait=nil end
+            return false
+        end
+        local pos=u:GetPosition()
+        local wait=u.NemesisPondWait
+        if not wait or wait.brain~=u:GetAIBrain() or wait.pond~=pond or now-wait.seen>6
+            or (not u[refbPrevCyclePatrollingForEnemyFactory]
+                and M28Utilities.GetDistanceBetweenPositions(pos,wait.pos)>8) then
+            u.NemesisPondWait={brain=u:GetAIBrain(),pond=pond,pos={pos[1],0,pos[3]},since=now,seen=now}
+            return false
+        end
+        wait.seen=now
+        return now-wait.since>=8
+    end
+
+    -- Let the native combat planner take first pick. Return stalled walkers
+    -- through its existing land handoff, without changing spatial membership.
+    local noTarget=ConsiderOrdersForUnitsWithNoTarget
+    ConsiderOrdersForUnitsWithNoTarget=function(data,pond,zone,team,subs,surface,missiles)
+        if not subs or not subs[1] or not quietPond(pond,team) then
+            for _,u in subs or {} do
+                if u.NemesisPondWait then u.NemesisPondWait=nil end
+            end
+            return noTarget(data,pond,zone,team,subs,surface,missiles)
+        end
+        local released,keep
+        local now=GetGameTimeSeconds()
+        for index,u in subs do
+            if M28UnitInfo.IsUnitValid(u) and stranded(u,team,pond,zone,now) then
+                if not released then
+                    released,keep={},{}
+                    for i=1,index-1 do table.insert(keep,subs[i]) end
+                end
+                u[M28UnitInfo.refbTreatAmphibiousUnitAsSubmarine]=false
+                u.NemesisPondWait=nil
+                table.insert(released,u)
+            elseif keep then
+                table.insert(keep,u)
+            end
+        end
+        local land=noTarget(data,pond,zone,team,keep or subs,surface,missiles)
+        if not released then return land end
+        if not land then return released end
+        for _,u in released do table.insert(land,u) end
+        return land
     end
     local function shoreSafe(p,team)
         if not M28Conditions.IsLocationInPlayableArea(p)
@@ -240,7 +341,8 @@ do
         local relevant = false
         for _,u in units do
             if u.NemesisShore or (M28UnitInfo.IsUnitValid(u) and u:GetAIBrain().NemesisAI
-                and u:GetAIBrain().M28Team == team and EntityCategoryContains(shoreHulls,u.UnitId)
+                and u:GetAIBrain().M28Team == team
+                and (EntityCategoryContains(shoreHulls,u.UnitId) or EntityCategoryContains(walkers,u.UnitId))
                 and EntityCategoryContains(M28UnitInfo.refCategoryAmphibious,u.UnitId)) then
                 relevant = true
                 break
@@ -248,11 +350,12 @@ do
         end
         if not relevant then return unassignedLand(data,state,pond,zone,team,units) end
         local now = GetGameTimeSeconds()
+        local quiet = quietPond(pond,team)
         local remaining,available = {},{}
         for _,u in units do
             local job = u.NemesisShore
             local current = shoreOrder(u)
-            local eligible = shoreEligible(u,team) and not data[M28Map.subrefbPacifistArea]
+            local eligible = shoreEligible(u,team,quiet) and not data[M28Map.subrefbPacifistArea]
                 and (state[M28Map.subrefWZThreatEnemyAntiNavy] or 0) <= 0
             local keep = eligible and job and job.brain == u:GetAIBrain() and current == job.order
                 and now < job.expires and now-job.seen <= 12 and shoreSafe(job.point,team)
@@ -276,12 +379,19 @@ do
         if remaining[1] then unassignedLand(data,state,pond,zone,team,remaining) end
         local consolidating = {}
         for _,u in state[M28Map.subreftoAmphibiousConsolInWater] or {} do consolidating[u]=true end
+        local routes=3
         for _,u in remaining do
             if available[u] and consolidating[u] then
                 local wait = u.NemesisWaterWait
-                if not wait or now-wait.seen > 12 then wait={since=now} u.NemesisWaterWait=wait end
+                if not wait or wait.brain~=u:GetAIBrain() or wait.pond~=pond or now-wait.seen > 12 then
+                    wait={since=now,brain=u:GetAIBrain(),pond=pond}
+                    u.NemesisWaterWait=wait
+                end
                 wait.seen=now
-                if now-wait.since >= 30 and now >= (u.NemesisShoreAfter or 0) then
+                local walker=EntityCategoryContains(walkers,u.UnitId)
+                if (not walker or routes>0) and now-wait.since >= (walker and 18 or 30)
+                    and now >= (u.NemesisShoreAfter or 0) then
+                    if walker then routes=routes-1 end
                     u.NemesisShoreAfter=now+15
                     local p,gap = shorePoint(u,data,state,pond,team)
                     if p then

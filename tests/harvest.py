@@ -276,6 +276,7 @@ code += '\nlocal nearby=Nearby\n'
 code += section('    local function reserved(brain,prop)', '    -- Keep the existing pass opening.')
 code += section('    function NemesisSweepSpare(', '    -- Keep collecting between mass stalls.')
 code += section('    local function eligible(u,brain,now)', '    local LandOwner = ')
+code += section('    local function surplus(', '    local function project(')
 code += section('    local function outpost(', '\nend\n\n-- Only idle workers')
 with tempfile.TemporaryDirectory() as tmp:
     script = Path(tmp) / 'check.lua'

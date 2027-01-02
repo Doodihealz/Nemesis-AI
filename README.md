@@ -4,6 +4,25 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Amphibious patrols and late construction in v456
+
+Bricks assigned to hunt submarines could spend two minutes circling an empty pool. The naval planner kept issuing search orders, so the units looked busy. Nemesis now checks all water zones in small ponds before sending reinforcements. After eight quiet seconds, it returns stranded amphibious combat units to land command. It preserves real naval engagements, queued landings and ordinary crossings. For units still waiting to regroup in the water, it also checks a limited number of routes to safe, reachable shore.
+
+| Thawing Glacier scenario | v455 | v456 |
+|---|---:|---:|
+| Bricks on dry ground at 100 seconds, two empty patrols | 0/128 | 128/128 |
+| Enemy shore generators destroyed at 100 seconds | 0/12 | 12/12 |
+| Enemy submarines destroyed at 100 seconds | 12/12 | 12/12 |
+| Bricks back on land after fighting submarines | 0/48 | 48/48 |
+| Bricks completing an ordinary crossing | 48/48 | 48/48 |
+| Average time in water per Brick over a 155-second patrol | 143.5 s | 29.9 s |
+
+Six paired engine scenarios used four central pools, Cybran versus Cybran and M28 AIx Rush. Each started the Bricks in the water. Five pairs recreated the temporary submarine assignment. The sixth ordered a normal crossing, which took the same total time in water in both builds. The longer patrol shows why timing matters. Both groups eventually left the water, but only one of 64 Bricks in v455 had advanced 50 map units east at cutoff. All 64 had done so in v456.
+
+After 20 minutes, spare T2 and T3 engineers can help finish an experimental, strategic launcher or fixed T3 artillery already within build range. This requires at least 90% unit cap, both stores at least 90% full, stable or rising resources and a funded 12-second forecast. Nemesis checks for threats, gives normal jobs and reclaim first choice, and adds at most one assistant every four seconds with a limit of four active helpers per project.
+
+Six more pairs tested Monkeylord construction over 54 game seconds. The fixture supplied late-game time, high income and reported cap usage to isolate the decision. At 2,879/3,000, the share built rose from 6.41% to 12.78% with engineers reserved for the test. With competing assignments it rose only to 6.44%. At 2,300/3,000 it stayed at 6.41%. Each condition repeated across two seeds. This is a way to use spare build power when it exists. The tests do not measure total overflow in a full match or predict a win rate.
+
 ## Expansion defense in v455
 
 After five minutes, a free T1 engineer can build one point defense near a completed land extractor more than 75 map units from home. Nemesis prioritizes upgraded extractors and clusters. An isolated T1 needs at least 800 stored mass and 75% full mass storage. The local zone must be safe and fully claimed, with no unfinished extractor. Nemesis checks the build cost and reserves, avoids existing or queued protection, and leaves the four storage positions open. The army can start one of these optional guns per minute.
