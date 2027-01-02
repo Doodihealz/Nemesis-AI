@@ -652,6 +652,31 @@ do
         end
     end
 
+    -- A defended sea can signal demand while dozens of healthy bombers
+    -- remain at rally. Pause just that order until the reserve is used.
+    local function HoldTorpedoOrder(brain, factory, bp)
+        local reserve = brain.NemesisTorpedoReserve
+        if not reserve or not bp or brain.Human or brain.BrainType ~= 'AI' or brain.NemesisFallback
+            or M28Map.bIsCampaignMap or M28Overseer.bPacifistModeActive or M28Overseer.bNoRushActive
+            or not (M28Orders.bDontConsiderCombinedArmy or factory.M28Active)
+            or factory:GetAIBrain() ~= brain or not EntityCategoryContains(categories.TECH2 + categories.TECH3, factory.UnitId)
+            or not EntityCategoryContains(M28UnitInfo.refCategoryTorpBomber - M28UnitInfo.refCategoryGunship, bp) then return false end
+        local now = GetGameTimeSeconds()
+        if now - reserve.sample > 8 or now - reserve.since < 12 then return false end
+        local owned = brain:GetCurrentUnits(M28UnitInfo.refCategoryTorpBomber - M28UnitInfo.refCategoryGunship)
+        if owned < 24 then return false end
+        local army = brain:GetArmyIndex()
+        local cap = GetArmyUnitCap(army)
+        local tight = brain[M28Overseer.refbCloseToUnitCap] or cap and cap > 0 and GetArmyUnitCostTotal(army) >= cap * 0.9
+        if tight then return reserve.idle >= owned * 0.25 end
+        -- With space available, allow a defended front to build up
+        -- gradually even when multiple air factories ask on one tick.
+        if owned < 80 or reserve.idle < owned * 0.5 then return false end
+        if now < (reserve.nextOrder or 0) then return true end
+        reserve.nextOrder = now + 15
+        return false
+    end
+
     -- A lone air factory must still supply engineers, scouts and transports.
     -- Scale up only after the island has a crew and a working fighter wing.
     -- Keep replacing losses for ten minutes beyond the island rebuild.
@@ -663,6 +688,7 @@ do
         local priority = factory[refbWantNextUnitToBeEngineer] or factory[refbWantMoreEngineersBeforeUpgrading]
         local bp, upgrade = airOrder(brain, factory)
         if brain.NemesisAI and not upgrade and not factory[refsFactoryNextBlueprintOverride] then
+            if HoldTorpedoOrder(brain, factory, bp) then return nil, false end
             local plane = raidOrder(brain, factory, bp)
             if not plane and not priority then plane = crewPlane(brain, factory, bp) end
             if plane then

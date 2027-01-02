@@ -4,6 +4,25 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Torpedo bomber commitment in v464
+
+Large torpedo wings could start a strike and then turn back when the air manager refreshed its risk estimate. The shared planner stops increasing its surface anti-air allowance at 4,500. When the standard sortie has no destination, a dedicated Nemesis wing can now reassess a fleet using ready aircraft, remaining target hull and already assigned damage. It revisits the same fleet while the approach is viable, prioritizes anti-air ships and checks for nearby cruisers across zone boundaries.
+
+After 12 seconds with at least 24 healthy spare torpedo bombers, air factories can pause redundant torpedo orders near the unit cap. With more space and a large unused reserve, production can still grow by one aircraft per 15 seconds. The check expires when reserve reports stop. Nemesis also omits its random unit-cap complaint.
+
+### High Noon tests
+
+The main comparison used 36 paired 84-second headless scenarios across all four factions against M28 AIx Rush. Each side received the same starting forces in both versions. The test added aircraft and ships shortly after initialization. Most scenarios used a 3,000-unit limit. Pressure cases scaled the limit down to reproduce high utilization. Separate factory checks used 2,877 of 3,000 slots.
+
+| Battleship and mixed fleets, 16 pairs | v463 | v464 |
+|---|---:|---:|
+| Scenarios with ship damage at the last sample | 0 | 16 |
+| Ships sunk | 0 | 44 |
+| Torpedo bombers lost | 0 | 308 |
+| Mass value of ships sunk less bombers lost | 0 | +196,840 |
+
+Destroyer and submarine controls had identical kill totals. Empty seas and unseen docks drew no strikes. In 12 additional mixed-fleet pairs with 136 or 175 aircraft, the mass trade improved in eight and worsened in four, including all three Aeon pairs. These results measure short engagements. Full-match win rates and long-term production savings remain unmeasured.
+
 ## Early expansion in v463
 
 Nemesis can bring its first air factory forward when it finds three worthwhile expansion zones. One T1 transport picks up three T1 engineers. It drops one at a time, waiting for each engineer to detach before assigning the next stop. Nearby ground expansion can continue during pickup.

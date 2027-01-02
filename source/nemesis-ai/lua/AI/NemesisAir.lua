@@ -1424,6 +1424,117 @@ local function InterceptorPatrol(team,sub,data,available)
     return rest
 end
 
+local function CruiserScreen(brain, point, count)
+    -- Adjacent zones can share the same flak umbrella. Check the local
+    -- screen once per candidate, including ships across the zone boundary.
+    local cruisers = 0
+    for _, ship in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryCruiser, point, 130, 'Enemy') do
+        if Contact(brain, ship, false) then
+            cruisers = cruisers + 1
+            if cruisers >= 7 and cruisers * 24 > count then return true end
+        end
+    end
+    return false
+end
+
+-- Scan a bounded window of the zone each pass. Prioritize air defense,
+-- then visible damaged vessels. Radar and sonar only give a hull ceiling.
+local function NavalTargets(team, brain, lead, zone, contacts, now)
+    local targets, rating, demand = {}, {}, {}
+    local n = table.getn(contacts)
+    local offset = n > 64 and math.floor(now / 4) * 64 or 0
+    for j = 1, math.min(64, n) do
+        local target = contacts[math.mod(j - 1 + offset, n) + 1]
+        if Contact(brain, target, false) and AirSortieTarget(brain, target, 'torpedo')
+            and not target:IsUnitState('Attached') and WeaponDamageAgainst(lead, target) > 0 then
+            local point = target:GetPosition()
+            if M28Map.GetWaterZoneFromPosition(point) == zone
+                and M28Conditions.IsLocationInPlayableArea(point)
+                and not M28Conditions.IsTargetNearActiveNukeTarget(point, team, 65) then
+                local aa = EntityCategoryContains(M28UnitInfo.refCategoryCruiserCarrier, target.UnitId)
+                local maximum = math.max(1, target:GetMaxHealth())
+                local hull = Contact(brain, target, true) and target:GetHealth() or maximum
+                local remaining = hull - (target[refiStrikeDamageAssigned] or 0)
+                if remaining > 0 and not demand[target] then
+                    demand[target] = remaining
+                    rating[target] = (aa and 0 or 2) + hull / maximum
+                    table.insert(targets, target)
+                end
+            end
+        end
+    end
+    if not targets[1] then return end
+    table.sort(targets, function(a, b)
+        if rating[a] == rating[b] then return a:GetEntityId() < b:GetEntityId() end
+        return rating[a] < rating[b]
+    end)
+    -- Only hulls inside the dispatch radius can absorb this
+    -- wave. Base the AA check on how many planes can actually attack.
+    local point = targets[1]:GetPosition()
+    local needed = 0
+    for _, target in targets do
+        if M28Utilities.GetDistanceBetweenPositions(point, target:GetPosition()) <= 55 then
+            needed = needed + demand[target]
+        end
+    end
+    return point, targets, needed
+end
+
+-- The shared sortie planner caps surface AA tolerance at 4500. Allow
+-- a large, ready wave to challenge more guns. Keep its fighter veto.
+local function NavalWave(team, sub, ready, plan, now)
+    local lead = ready[1]
+    local brain = lead:GetAIBrain()
+    local data = M28Team.tAirSubteamData[sub]
+    if not brain.NemesisAI or brain.NemesisFallback or data[M28Team.refbFarBehindOnAir]
+        or table.getn(ready) < 24 then return end
+    local strength = M28UnitInfo.GetAirThreatLevel(ready, false, false, false, false, false, true)
+    local damage = 0
+    for _, plane in ready do damage = damage + (plane[M28UnitInfo.refiStrikeDamage] or 0) end
+    if damage <= 0 then return end
+    local ground = math.min(32000, strength * 0.8)
+    local air = strength * (data[M28Team.refbHaveAirControl] and 0.22 or 0.06)
+    if ground <= 0 then return end
+    local start = lead:GetPosition()
+    local p, z = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(start)
+    if not p or not z or z <= 0 then return end
+    local area = M28Map.GetLandOrWaterZoneData(data[M28Team.reftAirRallyPoint] or start, true, team)
+    local zones = area and area[M28Map.subrefOtherLandAndWaterZonesByDistance]
+    if not zones then return end
+    local checked = 0
+    local count = table.getn(zones)
+    for i = 1, math.min(count, 80) do
+        plan.seaCursor = math.mod(plan.seaCursor or 0, count) + 1
+        local entry = zones[plan.seaCursor]
+        if entry[M28Map.subrefbIsWaterZone] then
+            local pond = M28Map.tPondDetails[entry[M28Map.subrefiPlateauOrPond]]
+            local zone = entry[M28Map.subrefiLandOrWaterZoneRef]
+            local dest = pond and pond[M28Map.subrefPondWaterZones][zone]
+            local teams = dest and dest[M28Map.subrefWZTeamData]
+            local intel = teams and teams[team]
+            local contacts = intel and intel[M28Map.subrefTEnemyUnits]
+            if contacts and contacts[1] and not IsThereAAInZone(intel, false, ground, air) then
+                local point, targets, needed = NavalTargets(team, brain, lead, zone, contacts, now)
+                if point then
+                    checked = checked + 1
+                    local share = math.min(1, needed / damage)
+                    local surfaceLimit = math.min(32000, strength * share * 0.8)
+                    local airLimit = air * share
+                    if not IsThereAAInZone(intel, false, surfaceLimit, airLimit)
+                        and not CruiserScreen(brain, point, table.getn(ready) * share)
+                        and not DoesEnemyHaveAAThreatAlongPath(team, p, z, 0, zone, false, surfaceLimit, airLimit, false, sub) then
+                        -- Revisit this fleet first while its approach remains viable.
+                        plan.seaCursor = plan.seaCursor - 1
+                        plan.expires = now + 35
+                        return point, targets
+                    end
+                    if checked >= 3 then break end
+                end
+            end
+        end
+    end
+end
+
 local function CommitIdleAirSortie(team, sub, role, available)
     local fighter = role == 'fighter'
     local minimum = fighter and 8 or 5
@@ -1486,6 +1597,9 @@ local function CommitIdleAirSortie(team, sub, role, available)
             plan.point, plan.targets = counter:GetPosition(), {counter}
         else
             plan.point, plan.targets = PlanAirSortie(team, sub, role, ready, plan, now)
+            if role == 'torpedo' and not plan.point then
+                plan.point, plan.targets = NavalWave(team, sub, ready, plan, now)
+            end
         end
         -- Let the normal planner choose the safe route, then favour a
         -- visible, inexpensive finish in that zone. Preserve strike budgets.

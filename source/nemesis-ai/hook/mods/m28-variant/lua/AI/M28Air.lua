@@ -174,9 +174,43 @@ do
         local fn = DedicatedWing(sub) and strike or standardStrike
         return fn(wing, targets, sub, forceGround, priority, ignoreMicro, overkill)
     end
+    -- Count only aircraft left over after priority tasks and offensive
+    -- sorties. Track each owner's reserve separately, even on allied teams.
+    local function RecordTorpedoReserve(sub, rest)
+        local counts = {}
+        if rest and rest[24] then
+            for _, unit in rest do
+                local fuel = unit:GetFuelRatio()
+                if (M28Orders.bDontConsiderCombinedArmy or unit.M28Active)
+                    and not unit[M28UnitInfo.refbSpecialMicroActive]
+                    and not unit[M28UnitInfo.refbProjectilesMeanShouldRefuel]
+                    and (fuel < 0 or fuel >= 0.6) and M28UnitInfo.GetUnitHealthPercent(unit) > 0.85 then
+                    local brain = unit:GetAIBrain()
+                    counts[brain] = (counts[brain] or 0) + 1
+                end
+            end
+        end
+        local now = GetGameTimeSeconds()
+        for _, brain in M28Team.tAirSubteamData[sub][M28Team.subreftoFriendlyM28Brains] do
+            local idle = counts[brain] or 0
+            local reserve = brain.NemesisTorpedoReserve
+            if idle < 24 then
+                brain.NemesisTorpedoReserve = nil
+            else
+                if not reserve or now - reserve.sample > 8 then
+                    reserve = {since=now}
+                    brain.NemesisTorpedoReserve = reserve
+                end
+                reserve.sample, reserve.idle = now, idle
+            end
+        end
+    end
+
     CommitIdleAirSortie = function(team, sub, role, wing)
-        local fn = DedicatedWing(sub) and sortie or standardSortie
-        return fn(team, sub, role, wing)
+        if not DedicatedWing(sub) then return standardSortie(team, sub, role, wing) end
+        local rest = sortie(team, sub, role, wing)
+        if role == 'torpedo' then RecordTorpedoReserve(sub, rest) end
+        return rest
     end
     local LandOwner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
     -- A wreck can justify an engineer flight even when its zone has no

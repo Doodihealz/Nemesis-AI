@@ -378,3 +378,92 @@ check(patrol(unit('scout',12))==0,'HitEverything absent')
 '''
 program=setup+load+bind+(baseline if args.baseline else fixed)+"\nprint('Passed',n,'strike checks')\n"
 subprocess.run([os.environ['VM'],'/dev/stdin'],input=program,text=True,check=True)
+
+# Exercise the dedicated policy and each layout's actual manager hooks.
+naval = r'''
+local M28Team,M28Map,M28Overseer,M28Orders,M28UnitInfo=Team,Map,Overseer,Orders,Info
+Team.subreftoFriendlyM28Brains='M28Brains'
+local danger,groundAA,cap,cost,owned=false,6400,3000,2877,210
+function GetArmyUnitCap()return cap end
+function GetArmyUnitCostTotal()return cost end
+function brain:GetCurrentUnits()return owned end
+brain.M28AirSubteam=1
+local zone={[Map.subrefbIsWaterZone]=true,[Map.subrefiPlateauOrPond]=1,[Map.subrefiLandOrWaterZoneRef]=2}
+local area={[Map.subrefOtherLandAndWaterZonesByDistance]={zone}}
+Map.tPondDetails={{[Map.subrefPondWaterZones]={[2]={[Map.subrefWZTeamData]={intel}}}}}
+function Map.GetLandOrWaterZoneData()return area,intel end
+function Map.GetWaterZoneFromPosition()return 2 end
+data[Team.subreftoFriendlyM28Brains]={brain}
+local function unsafe(i,skip,limit)return groundAA>limit end
+local _,_,sortie=Bind(Utils,Info,Team,Map,Orders,Logic,Conditions,Overseer,Profiler,
+ function()end,AddAssigned,function()end,AirTarget,'assigned',unsafe,
+ function()return danger end,function()return {} end,function()return true end)
+local standardSortie=function(team,sub,role,wing)return wing end
+local refsFactoryNextBlueprintOverride='M28FaOvrd'
+local order,upgrade='torp',false
+local function raidOrder()end
+local function crewPlane()end
+local function GetBlueprintToBuildForAirFactory()return order,upgrade end
+local factory={UnitId='plant',GetAIBrain=function()return brain end}
+categories.TECH2=cat({plant=true})
+local messages=0
+local function SendMessage()messages=messages+1 end
+'''
+naval_checks = r'''
+local function attempt(count,configure)
+ reset()
+ data.FARemAirSorties=nil
+ local ship=unit('ship',70,100000)
+ intel[Map.subrefTEnemyUnits]={ship}
+ local planes={}
+ for i=1,count do planes[i]=unit('torp',i) end
+ if configure then configure(ship,planes) end
+ local rest=CommitIdleAirSortie(1,1,'torpedo',planes)
+ check(attacks+table.getn(rest)==count,'every aircraft accounted for')
+ return attacks
+end
+check(attempt(210)==168,'large wing commits and keeps a reserve')
+check(attempt(210,function(s)s.hp=100 end)==0,'small target cannot justify the full wave AA allowance')
+check(attempt(210,function(s)s.assigned=99999 end)==0,'preassigned damage reduces the wave allowance')
+check(attempt(25)==0,'small remainder cannot trigger a wave')
+check(attempt(210,function(s)s.hidden=true s.noPosition=true end)==0,'no hidden hulls or blind dispatch')
+check(attempt(210,function(s)s.radar=true s.noHealth=true end)>0,'radar does not expose current hull')
+check(attempt(210,function(s,p)for _,u in p do u.GetFuelRatio=function()return 0.1 end end end)==0,'low fuel')
+check(not brain.NemesisTorpedoReserve,'low fuel is not idle capacity')
+danger=true check(attempt(210)==0,'blocked route') danger=false
+groundAA=60000 check(attempt(210)==0,'excessive AA') groundAA=6400
+data[Team.refbFarBehindOnAir]=true check(attempt(210)==0,'air deficit') data[Team.refbFarBehindOnAir]=false
+check(attempt(210,function()for i=1,10 do ground[i]=unit('ship',69) end end)==0,'overlapping cruiser screen')
+check(attempt(210,function(s)intel[Map.subrefTEnemyUnits]={} end)==0,'empty sea')
+check(GetBlueprintToBuildForAirFactory(brain,factory)=='torp','allow transient reserve')
+for i=1,4 do now=now+4 attempt(210,function(s)s.hidden=true end) end
+check(not GetBlueprintToBuildForAirFactory(brain,factory),'hold redundant production at cap')
+cost=1600
+check(GetBlueprintToBuildForAirFactory(brain,factory)=='torp','allow one reinforcement below cap')
+check(not GetBlueprintToBuildForAirFactory(brain,factory),'same-tick requests share the production delay')
+cost=2877
+order='fighter' check(GetBlueprintToBuildForAirFactory(brain,factory)=='fighter','allow other aircraft')
+order='torp' upgrade=true check(GetBlueprintToBuildForAirFactory(brain,factory)=='torp','preserve upgrades')
+upgrade=false factory[refsFactoryNextBlueprintOverride]=true check(GetBlueprintToBuildForAirFactory(brain,factory)=='torp','preserve forced orders')
+factory[refsFactoryNextBlueprintOverride]=nil cost=1000 owned=50 brain.NemesisTorpedoReserve.idle=30
+check(GetBlueprintToBuildForAirFactory(brain,factory)=='torp','normal production with room')
+cost=2877 check(not GetBlueprintToBuildForAirFactory(brain,factory),'near capacity with idle aircraft')
+now=now+10 check(GetBlueprintToBuildForAirFactory(brain,factory)=='torp','expired reserve resumes production')
+data[Team.subreftoFriendlyM28Brains]={brain,{}}
+check(attempt(210)==0,'mixed allied wing remains on shared orders')
+SendMessage(brain,'UnitCap','test') check(messages==0,'omit Nemesis cap complaint')
+SendMessage({},'UnitCap','test') SendMessage(brain,'Other','test') check(messages==2,'preserve other messages')
+print('Passed',n,'naval air checks')
+'''
+if not args.baseline:
+    for layout in ('lua/AI', 'hook/mods/m28-variant/lua/AI'):
+        root = args.mod / layout
+        air = (root / 'M28Air.lua').read_text()
+        factory = (root / 'M28Factory.lua').read_text()
+        chat = (root / 'M28Chat.lua').read_text()
+        code = air[air.index('    local function DedicatedWing'):air.index('    -- Generated preferred-zone')]
+        code += air[air.index('    local function RecordTorpedoReserve'):air.index('    local LandOwner',air.index('    local function RecordTorpedoReserve'))]
+        begin = factory.index('    local function HoldTorpedoOrder')
+        code += factory[begin:factory.index('\nend\n',begin)]
+        code += chat[chat.rindex('    local send = SendMessage'):].split('\nend\n')[0]
+        subprocess.run([os.environ['VM'],'/dev/stdin'],input=setup+load+naval+code+naval_checks,text=True,check=True)
