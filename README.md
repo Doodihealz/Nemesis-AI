@@ -4,6 +4,23 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Outpost crews in v453
+
+A T1 air factory can receive requests for engineers who cannot walk off its plateau. Nemesis now checks the local crew and completed extractors before filling routine orders. On a fully claimed, single-zone outpost with one or two mass deposits and at least two nearby T1 engineers, the factory can substitute an interceptor. Unclaimed resources, large reclaim fields, active ground threats, low energy, eight or more fighters and priority engineer requests keep the normal production choice. The check leaves existing orders alone.
+
+On the Aeon opening that exposed the problem, the outpost had four idle engineers in v452 and two in v453. Total idle time across the army fell from 3,600 to 3,285 engineer-seconds. The longest individual idle stretch increased from 161 to 180 seconds.
+
+| Six 16-minute openings on Icelands | v452 | v453 |
+|---|---:|---:|
+| Idle engineer-seconds | 23,339 | 22,605 |
+| Idle seconds from the 10th consecutive second onward | 4,527 | 3,708 |
+| Working engineer-seconds | 61,966 | 63,566 |
+| Extractor-seconds (sampled every 5 seconds) | 96,180 | 97,815 |
+| Completed extractors at cutoff | 159 | 177 |
+| Mass reclaimed | 149,176 | 151,552 |
+
+These paired skirmishes used regular starts against Aeon M28 AIx Rush. Three pairs used Aeon Nemesis, including the tuning case and two fresh seeds. UEF, Cybran and Seraphim each supplied one additional pair using seeds also seen in shorter tests. Idle means a finished, unpaused land engineer with an empty queue, no focus and no active work. Commanders, support commanders, pods, experimentals and attached units were excluded. The idle share fell in three pairs, was unchanged in two and rose slightly in the UEF pair, which ended with two fewer extractors. Totals describe these openings only.
+
 ## Commander upgrade retries in v452
 
 After an interrupted T3 engineering upgrade, Nemesis gives the commander 60 seconds to recover. Another interruption within five minutes extends the wait to 120 seconds. The timer starts after two seconds of confirmed interruption. A queued order, an economy pause or a completed upgrade does not start the timer.

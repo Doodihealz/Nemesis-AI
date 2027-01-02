@@ -596,6 +596,62 @@ do
         if id and factory:CanBuild(id) then return id end
     end
 
+    -- Army-wide demand can strand extra engineers on a plateau they cannot
+    -- walk off. Keep two builders for repairs and expansion. Replace only
+    -- routine orders at a fully claimed outpost that can afford air cover.
+    local function crewPlane(brain, factory, bp)
+        if not bp or brain.NemesisPersonality ~= 'nemesisai' or brain.NemesisFallback
+            or not EntityCategoryContains(M28UnitInfo.refCategoryEngineer * categories.TECH1, bp)
+            or not EntityCategoryContains(categories.TECH1, factory.UnitId) then return end
+        local pos = factory:GetPosition()
+        local plateau, zone = M28Map.GetClosestPlateauOrZeroAndZoneToPosition(pos)
+        local region = M28Map.tAllPlateaus[plateau]
+        local zones = region and region[M28Map.subrefPlateauLandZones]
+        local area = zones and zones[zone]
+        if not area or plateau <= 0 or table.getn(zones) ~= 1 or area[M28Map.subrefbPacifistArea] then return end
+
+        local counts = region[M28Map.subrefPlateauIslandMexCount]
+        local deposits = counts and counts[area[M28Map.subrefLZIslandRef]]
+        local teams = area[M28Map.subrefLZTeamData]
+        local state = teams and teams[brain.M28Team]
+        if not state or not deposits or deposits < 1 or deposits > 2
+            or state[M28Map.subrefLZbCoreBase] or state[M28Map.subrefLZbSharedHumanBase]
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ]
+            or not M28Utilities.IsTableEmpty(area[M28Map.subrefMexUnbuiltLocations])
+            or not M28Utilities.IsTableEmpty(area[M28Map.subrefHydroUnbuiltLocations])
+            or LandOwner(brain.M28Team, M28Team, M28Map, M28Overseer) ~= brain
+            or M28Map.GetClosestPlateauOrZeroAndZoneToPosition(M28Map.GetPlayerStartPosition(brain)) == plateau then return end
+
+        -- Preserve work on rich wreck fields, as well as requests created
+        -- during the factory's own upgrade check. Don't flood the air wing.
+        if (area[M28Map.subrefTotalSignificantMassReclaim] or 0) >= 2000
+            or factory[refbWantNextUnitToBeEngineer] or factory[refbWantMoreEngineersBeforeUpgrading]
+            or brain:GetCurrentUnits(M28UnitInfo.refCategoryAirAA) >= 8
+            or brain:GetEconomyStored('ENERGY') < 900 then return end
+
+        -- Verify ownership and completion as well as the planner's marker
+        -- list. Neighbours below a cliff must not count towards this crew.
+        local engineers = M28UnitInfo.refCategoryEngineer * categories.TECH1 * categories.LAND - categories.POD
+        local workers, mexes = 0, 0
+        for _, u in brain:GetUnitsAroundPoint(engineers + M28UnitInfo.refCategoryMex, pos, 55, 'Ally') do
+            if M28UnitInfo.IsUnitValid(u) and u:GetAIBrain() == brain and u:GetFractionComplete() == 1
+                and not u:IsPaused() and not u:IsUnitState('Attached')
+                and M28Map.GetClosestPlateauOrZeroAndZoneToPosition(u:GetPosition()) == plateau then
+                if EntityCategoryContains(M28UnitInfo.refCategoryMex, u.UnitId) then
+                    mexes = mexes + 1
+                elseif not u[M28UnitInfo.refbSpecialMicroActive] then
+                    workers = workers + 1
+                end
+                if workers >= 2 and mexes >= deposits then break end
+            end
+        end
+        if workers < 2 or mexes < deposits then return end
+        local id = GetBlueprintThatCanBuildOfCategory(brain, M28UnitInfo.refCategoryAirAA * categories.TECH1, factory)
+        if id and factory:CanBuild(id) and not M28UnitInfo.IsUnitRestricted(id, brain:GetArmyIndex()) then
+            return id
+        end
+    end
+
     -- A lone air factory must still supply engineers, scouts and transports.
     -- Scale up only after the island has a crew and a working fighter wing.
     -- Keep replacing losses for ten minutes beyond the island rebuild.
@@ -603,9 +659,12 @@ do
     GetBlueprintToBuildForAirFactory = function(brain, factory)
         local sub = brain.NemesisAI and M28Team.tAirSubteamData[brain.M28AirSubteam]
         local oldAttempt = sub and sub[M28Team.refiTimeLastTriedBuildingTransport]
+        -- The native selector consumes its priority flag when it chooses an engineer.
+        local priority = factory[refbWantNextUnitToBeEngineer] or factory[refbWantMoreEngineersBeforeUpgrading]
         local bp, upgrade = airOrder(brain, factory)
         if brain.NemesisAI and not upgrade and not factory[refsFactoryNextBlueprintOverride] then
             local plane = raidOrder(brain, factory, bp)
+            if not plane and not priority then plane = crewPlane(brain, factory, bp) end
             if plane then
                 if bp and sub and EntityCategoryContains(M28UnitInfo.refCategoryTransport, bp) then
                     sub[M28Team.refiTimeLastTriedBuildingTransport] = oldAttempt
