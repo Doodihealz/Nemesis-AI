@@ -422,6 +422,44 @@ local function attempt(count,configure)
  check(attacks+table.getn(rest)==count,'every aircraft accounted for')
  return attacks
 end
+-- A 1,000 HP cruiser normally receives eight 200-damage bombers. Check
+-- the total across multiple dispatch batches, including pending strikes.
+Info.refCategoryCruiser.cruiser=true
+Info.refCategoryCruiserCarrier.cruiser=true
+local function cruiser(x)
+ local u=unit('cruiser',x,1000)
+ function u:GetCurrentLayer()return 'Water' end
+ function u:GetEntityId()return 200-x end
+ return u
+end
+local near,far,escort
+local function formation(s)
+ near,far,escort=cruiser(65),cruiser(100),s
+ intel[Map.subrefTEnemyUnits]={far,s,near}
+end
+check(attempt(30,formation)==24,'cruiser suppression keeps the reserve')
+check(near.assigned==3000 and far.assigned==1800 and not escort.assigned,'strike nearer cruiser before lower entity ID')
+attempt(30,function(s)formation(s) far.hp=300 end)
+check(far.assigned==3000 and near.assigned==1800,'finish damaged cruiser first')
+attempt(30,function(s)formation(s) near.radar=true near.noHealth=true near.assigned=600 end)
+check(near.assigned==3000 and far.assigned==2400,'radar hull ceiling and pending assignments')
+attempt(30,function(s)formation(s) near.hidden=true near.noPosition=true end)
+check(not near.assigned and far.assigned==3000 and escort.assigned==1800,'ignore hidden cruiser and spend remainder on escort')
+-- At this limit, an ordinary two-cruiser budget cannot justify the
+-- route. The planned suppression wave can, even without a battleship.
+local function pair(s)
+ near,far=cruiser(65),cruiser(100)
+ intel[Map.subrefTEnemyUnits]={far,near}
+end
+groundAA=13000
+check(attempt(30,pair)==24,'route accounts for both cruiser salvos')
+check(attempt(29,pair)==0,'reserve leaves fewer than 24 ready aircraft')
+check(attempt(30,function(s)pair(s) near.assigned=950 far.assigned=950 end)==0,'pending damage cannot inflate AA allowance')
+check(attempt(30,function(s)pair(s) far.pos={125,0,0} end)==0,'distant escort cannot pay for a wave')
+danger=true check(attempt(30,pair)==0,'screened route still checks intervening AA') danger=false
+groundAA=0
+check(attempt(50,function(s)intel[Map.subrefTEnemyUnits]={cruiser(65)} end)==8,'preserve lone cruiser budget')
+groundAA=6400
 check(attempt(210)==168,'large wing commits and keeps a reserve')
 check(attempt(210,function(s)s.hp=100 end)==0,'small target cannot justify the full wave AA allowance')
 check(attempt(210,function(s)s.assigned=99999 end)==0,'preassigned damage reduces the wave allowance')

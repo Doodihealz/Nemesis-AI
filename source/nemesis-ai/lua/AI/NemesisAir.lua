@@ -357,6 +357,16 @@ local function StrikeHullBudget(brain, target, bomber, special)
     return math.min(maximum, hp + regen * travel)
 end
 
+-- The ordinary strike allowance covers flak losses. A coordinated
+-- sortie can double it for a cruiser in a formation.
+local cruiserAllowance = 1.5
+local navalWaveMinimum = 24
+local function CruiserSalvo(target, targets, count)
+    if count >= navalWaveMinimum and targets[2] and EntityCategoryContains(M28UnitInfo.refCategoryCruiser, target.UnitId) then
+        return 2
+    end
+end
+
 local function AssignTorpOrBomberTargets(tAvailableBombers, tEnemyTargets, iAirSubteam, bForceGroundFire, bTargetAAAndShieldsFirst, bIgnoreMicro, iOptionalOverkillFactor)
     --NOTE: If want to prioritise by category then do by changing tEnemyTargets and calling this function multiple times
     --iOptionalOverkillFactor - e.g. if 2 then will send twice as many units as normal (intended where we still have available torp bombers after considering targets)
@@ -494,7 +504,7 @@ local function AssignTorpOrBomberTargets(tAvailableBombers, tEnemyTargets, iAirS
                 local tBasePosition = oEnemyUnit:GetPosition()
                 --If dealing with an anti-air unit then increase strike damage wanted by 50% to allow for some of the torps dying
                 if EntityCategoryContains(M28UnitInfo.refCategoryCruiserCarrier, oEnemyUnit.UnitId) then
-                    iTotalStrikeDamageWanted = iTotalStrikeDamageWanted * 1.5
+                    iTotalStrikeDamageWanted = iTotalStrikeDamageWanted * cruiserAllowance
                 elseif EntityCategoryContains(M28UnitInfo.refCategoryStructureAA + categories.COMMAND + M28UnitInfo.refCategoryGroundAA * categories.TECH3, oEnemyUnit.UnitId) then
                     iTotalStrikeDamageWanted = iTotalStrikeDamageWanted * 1.2
                     if EntityCategoryContains(categories.COMMAND, oEnemyUnit.UnitId) and aiBrain then
@@ -1439,8 +1449,9 @@ end
 
 -- Scan a bounded window of the zone each pass. Prioritize air defense,
 -- then visible damaged vessels. Radar and sonar only give a hull ceiling.
-local function NavalTargets(team, brain, lead, zone, contacts, now)
+local function NavalTargets(team, brain, lead, zone, contacts, now, count)
     local targets, rating, demand = {}, {}, {}
+    local screened = false
     local n = table.getn(contacts)
     local offset = n > 64 and math.floor(now / 4) * 64 or 0
     for j = 1, math.min(64, n) do
@@ -1452,6 +1463,7 @@ local function NavalTargets(team, brain, lead, zone, contacts, now)
                 and M28Conditions.IsLocationInPlayableArea(point)
                 and not M28Conditions.IsTargetNearActiveNukeTarget(point, team, 65) then
                 local aa = EntityCategoryContains(M28UnitInfo.refCategoryCruiserCarrier, target.UnitId)
+                screened = screened or aa
                 local maximum = math.max(1, target:GetMaxHealth())
                 local hull = Contact(brain, target, true) and target:GetHealth() or maximum
                 local remaining = hull - (target[refiStrikeDamageAssigned] or 0)
@@ -1464,6 +1476,15 @@ local function NavalTargets(team, brain, lead, zone, contacts, now)
         end
     end
     if not targets[1] then return end
+    if screened and targets[2] then
+        -- Attack the near edge of the screen first. A ship 50 units
+        -- deeper must have lost another 30% of its hull to take priority.
+        local approach = lead:GetPosition()
+        for _, target in targets do
+            local distance = M28Utilities.GetDistanceBetweenPositions(approach, target:GetPosition())
+            rating[target] = rating[target] + 0.006 * distance
+        end
+    end
     table.sort(targets, function(a, b)
         if rating[a] == rating[b] then return a:GetEntityId() < b:GetEntityId() end
         return rating[a] < rating[b]
@@ -1474,7 +1495,10 @@ local function NavalTargets(team, brain, lead, zone, contacts, now)
     local needed = 0
     for _, target in targets do
         if M28Utilities.GetDistanceBetweenPositions(point, target:GetPosition()) <= 55 then
-            needed = needed + demand[target]
+            -- Use only the unassigned hull. A cruiser group can absorb the
+            -- larger opening salvo even without a battleship in its zone.
+            local extra = CruiserSalvo(target, targets, count)
+            needed = needed + demand[target] * (extra and cruiserAllowance * extra or 1)
         end
     end
     return point, targets, needed
@@ -1487,7 +1511,7 @@ local function NavalWave(team, sub, ready, plan, now)
     local brain = lead:GetAIBrain()
     local data = M28Team.tAirSubteamData[sub]
     if not brain.NemesisAI or brain.NemesisFallback or data[M28Team.refbFarBehindOnAir]
-        or table.getn(ready) < 24 then return end
+        or table.getn(ready) < navalWaveMinimum then return end
     local strength = M28UnitInfo.GetAirThreatLevel(ready, false, false, false, false, false, true)
     local damage = 0
     for _, plane in ready do damage = damage + (plane[M28UnitInfo.refiStrikeDamage] or 0) end
@@ -1514,7 +1538,7 @@ local function NavalWave(team, sub, ready, plan, now)
             local intel = teams and teams[team]
             local contacts = intel and intel[M28Map.subrefTEnemyUnits]
             if contacts and contacts[1] and not IsThereAAInZone(intel, false, ground, air) then
-                local point, targets, needed = NavalTargets(team, brain, lead, zone, contacts, now)
+                local point, targets, needed = NavalTargets(team, brain, lead, zone, contacts, now, table.getn(ready))
                 if point then
                     checked = checked + 1
                     local share = math.min(1, needed / damage)
@@ -1677,12 +1701,14 @@ local function CommitIdleAirSortie(team, sub, role, available)
                 if plateau == homePlateau and zone == homeZone and M28Utilities.GetDistanceBetweenPositions(plan.point, point) <= 55
                         and M28Conditions.IsLocationInPlayableArea(point)
                         and not M28Conditions.IsTargetNearActiveNukeTarget(point, team, 65) then
+                    -- Share the cruiser budget across all eight-plane flights.
+                    local overkill = role == 'torpedo' and CruiserSalvo(target, plan.targets, activeCount)
                     while nextUnit <= activeCount or flight[1] do
                         while nextUnit <= activeCount and table.getn(flight) < 8 do
                             table.insert(flight, ready[nextUnit])
                             nextUnit = nextUnit + 1
                         end
-                        AssignTorpOrBomberTargets(flight, {target}, sub, false, false)
+                        AssignTorpOrBomberTargets(flight, {target}, sub, false, false, false, overkill)
                         if flight[1] then break end
                     end
                 end

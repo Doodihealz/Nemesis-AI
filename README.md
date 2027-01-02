@@ -4,6 +4,33 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Cruiser formations in v465
+
+The torpedo planner used to judge fleet strength using the remaining hull alone. That undervalued how many aircraft could take part in suppressing cruiser anti-air fire. A force could receive attack orders and turn back without a drop.
+
+When the normal planner has no route, Nemesis now favors the near edge of a screened formation. It weighs distance against visible damage so a badly damaged ship can still come first. With at least 24 ready bombers after reserves and multiple targets, a cruiser can receive twice its normal strike allocation. The route check accounts for that allocation using unassigned hull. Flights share one target budget. Existing fuel, fighter, route and nuclear safety checks still apply.
+
+### High Noon results against M28 AIx Rush
+
+The three original Aeon encounters used 136 or 175 bombers against UEF fleets. Repeating them with the release build reduced bomber losses from 170 to 91 and increased ships sunk from 8 to 19. These encounters helped select the strategy.
+
+In 83 paired mixed-fleet tests across four factions, v464 lost 2,959 bombers and sank 266 ships. The new policy lost 2,617 and sank 304. Both damaged ships in 80 of those fights. One other pair was excluded for a baseline commander build error. Five longer Aeon mirror encounters went against the trend, with 218 versus 270 bombers lost for 22 kills apiece.
+
+A separate check ran the packaged build with Aeon bombers against 24 Aeon and 24 UEF fleets. Each pair shared its starting conditions and seed. The 125-second tests varied the approach and cruiser positions and used wings of 32–180 bombers.
+
+| Independent Aeon tests | v464 | v465 |
+|---|---:|---:|
+| Fleets damaged | 48/48 | 48/48 |
+| Mean first damage, scenario seconds | 40.25 | 40.29 |
+| Torpedo bombers lost | 1,879 | 1,682 |
+| Cruisers sunk | 88 | 106 |
+| All ships sunk | 135 | 159 |
+| Ship mass sunk less bomber mass lost | +128,670 | +275,860 |
+
+The smallest independent mixed-fleet group (32–64 bombers) lost 196 aircraft versus 187 but sank 22 ships versus 18. In a separate 16-pair cruiser-only test with 30–96 aircraft, v464 did no damage. The new wing attacked in all 16, sinking 41 cruisers at a cost of 210 bombers for a net gain of 25,300 mass. Counting both independent tests together, bomber losses rose from 1,879 to 1,892 and ships sunk rose from 135 to 200.
+
+These were short, seeded headless engagements with full visibility. The results measure naval strikes. They do not establish full-match win rates.
+
 ## Torpedo bomber commitment in v464
 
 Large torpedo wings could start a strike and then turn back when the air manager refreshed its risk estimate. The shared planner stops increasing its surface anti-air allowance at 4,500. When the standard sortie has no destination, a dedicated Nemesis wing can now reassess a fleet using ready aircraft, remaining target hull and already assigned damage. It revisits the same fleet while the approach is viable, prioritizes anti-air ships and checks for nearby cruisers across zone boundaries.
