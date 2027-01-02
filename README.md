@@ -4,6 +4,26 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Faction and opening fixes in v466
+
+Engineers on an unmapped shoreline can search from a reachable resource marker in their assigned zone. Nemesis rechecks the selected site against the original radius, zone and path before giving the order. The commander waits for timed dodges to finish before resuming the opening. A high-mass, low-power opening also has a defined extractor search radius.
+
+UEF factories switching to Percivals now retire the Titan preference and preserve the Cybran Loyalist preference, including in captured factories. Seraphim-only teams can reconsider a pending priority scout request for a nearby uncovered commander on the same island. In standalone games the high-income economic gateway check uses faction instead of starting slot. In mixed games the active M28 parent still owns that particular inline check.
+
+| Controlled High Noon checks | v465 | v466 |
+|---|---:|---:|
+| Faction-specific extractor search found a reachable shoreline site | 0/8 | 8/8 |
+| Out-of-range site rejected | 8/8 | 8/8 |
+| Titan switch preserved Loyalist priority and retired Titan priority | 0/8 | 8/8 |
+| Pending Seraphim scout request accepted with uncovered ACU | 0/2 | 2/2 |
+| Same request withheld with an escort already assigned | 2/2 | 2/2 |
+
+The probes used each faction in both standalone and mixed games. They counted decisions, including failed v465 searches that logged an error. A separate commander stress case reproduced a rejected build order during a dodge. The corrected run completed without that error.
+
+In 19 valid paired openings against M28 AIx Rush, extractor counts, reclaim, land forces, mass killed and commander survival matched v465. Twelve pairs ran for eight minutes on Gates to Paradise, Badlands and Icelands. Seven ran for twelve minutes on Painted Desert and Frozen Isis. Both versions hit an M28 opponent scout-tracking error in two additional UEF Painted Desert pairs, which were excluded.
+
+Twelve experimental torpedo policies failed to preserve ship kills across their paired screening scenarios. The released strike policy stays at v465. All 28 paired naval controls matched on losses, kills and damage. These results measure reliability and short engagements. Full-match win rates remain unmeasured.
+
 ## Cruiser formations in v465
 
 The torpedo planner used to judge fleet strength using the remaining hull alone. That undervalued how many aircraft could take part in suppressing cruiser anti-air fire. A force could receive attack orders and turn back without a drop.

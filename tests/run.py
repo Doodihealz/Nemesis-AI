@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-SUITES = ('defense', 'fortification', 'harvest', 'scouting', 'breach', 'recovery', 'paragon', 'interceptor', 'adjacency', 'retrofit', 'shelter', 'basilisk', 'battery', 'parity', 'airzone', 'blast', 'core', 'duel', 'hydro', 'dock', 'maintenance', 'flows', 'salvo', 'tml', 'strike', 'upstream', 'gunsafe', 'converge', 'wingcheck', 'wip', 'relief', 'transfers', 'acu_retry', 'outposts', 'idle_crew', 'mex_guard', 'surplus', 'intel_safety', 'contact_zone', 'acu_cover', 'invalid_attack', 'runtime_recovery', 'defense_origin')
+SUITES = ('defense', 'fortification', 'harvest', 'scouting', 'breach', 'recovery', 'paragon', 'interceptor', 'adjacency', 'retrofit', 'shelter', 'basilisk', 'battery', 'parity', 'airzone', 'blast', 'core', 'duel', 'hydro', 'dock', 'maintenance', 'flows', 'salvo', 'tml', 'strike', 'upstream', 'gunsafe', 'converge', 'wingcheck', 'wip', 'relief', 'transfers', 'acu_retry', 'outposts', 'idle_crew', 'mex_guard', 'surplus', 'intel_safety', 'contact_zone', 'acu_cover', 'invalid_attack', 'runtime_recovery', 'defense_origin', 'factions')
 
 
 def main():

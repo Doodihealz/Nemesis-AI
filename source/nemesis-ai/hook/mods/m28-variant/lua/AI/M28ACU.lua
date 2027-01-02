@@ -812,8 +812,24 @@ do
         return goToWater(brain, acu, data, minValue)
     end
 
+    -- A high-mass opening can still be short of power. The parent's
+    -- extractor search leaves the radius nil in this combination.
+    local buildMex = ACUActionBuildMex
+    ACUActionBuildMex = function(brain, acu, radius)
+        if not radius and brain.NemesisAI and acu[refbDoingInitialBuildOrder]
+            and brain[M28Economy.refiGrossEnergyBaseIncome] < 12 and brain[M28Economy.refiGrossMassBaseIncome] >= 6 then
+            radius = 30
+        end
+        return buildMex(brain, acu, radius)
+    end
+
     local earlyOrders = GetACUEarlyGameOrders
     GetACUEarlyGameOrders = function(brain, acu)
+        -- Tracked builds are rejected while a dodge owns the commander.
+        -- Retry on the next decision after the timed maneuver, leaving the
+        -- combat order and the parent's expiry handling intact.
+        if brain.NemesisAI and acu[refbDoingInitialBuildOrder] and acu[M28UnitInfo.refbSpecialMicroActive]
+            and (acu[M28UnitInfo.refiGameTimeToResetMicroActive] or -1) >= GetGameTimeSeconds() then return end
         if acu.NemesisRegroup then
             local now = GetGameTimeSeconds()
             if now < acu.NemesisRegroup and canDelegateDock(brain, acu, now)

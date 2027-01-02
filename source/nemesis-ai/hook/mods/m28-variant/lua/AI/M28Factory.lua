@@ -1,4 +1,64 @@
 
+-- Keep faction choices local to this army even with captured factories.
+do
+    local adjust = AdjustBlueprintForOverrides
+    AdjustBlueprintForOverrides = function(brain, factory, id, state, tech)
+        if id ~= 'uel0303' or not brain.NemesisAI or M28Utilities.bQuietModActive then
+            return adjust(brain, factory, id, state, tech)
+        end
+        -- The shared parent clears the Loyalist instead of the Titan.
+        -- Let it check buildability, tech switches and blacklists first.
+        local priorities = brain[reftBlueprintPriorityOverride]
+        local loyalist = priorities and priorities.url0303
+        local choice = adjust(brain, factory, id, state, tech)
+        if priorities and priorities.xel0305 == 1 and (choice == 'xel0305'
+            or (loyalist ~= nil and priorities.url0303 == nil)) then
+            priorities.url0303 = loyalist
+            priorities.uel0303 = nil
+        end
+        return choice
+    end
+
+    -- The parent suppresses all Seraphim scout requests during a recent
+    -- failed search, even if no other faction can cover an exposed ACU.
+    -- Reopen just the normal support check for the commander's own zone.
+    local LandOwner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+    local function NeedsSeraphimScout(factory, team, state, plateau, target)
+        local data = M28Team.tTeamData[team]
+        if not data or data[M28Team.subrefbTeamHasOmniVision]
+            or data[M28Team.refiConstructedExperimentalCount] ~= 0
+            or (state[M28Map.refiSpareLandScouts] or 0) > 0
+            or (state[M28Map.refiRadarCoverage] or 0) > M28UnitInfo.iT2RadarSize
+            or not EntityCategoryContains(categories.SERAPHIM, factory.UnitId)
+            or not factory:GetAIBrain().NemesisAI
+            or not LandOwner(team, M28Team, M28Map, M28Overseer) then return false end
+        for _, ally in data[M28Team.subreftoFriendlyActiveM28Brains] do
+            if ally:GetFactionIndex() ~= M28UnitInfo.refFactionSeraphim then return false end
+        end
+        local start = factory:GetPosition()
+        local island = NavUtils.GetLabel(M28Map.refPathingTypeLand, start)
+        if not island then return false end
+        for _, acu in data[M28Team.reftM28ACUs] or {} do
+            local zones = acu[M28UnitInfo.reftAssignedPlateauAndLandZoneByTeam]
+            local here = zones and zones[team]
+            if here and here[1] == plateau and here[2] == target and not acu[M28Land.refoAssignedLandScout]
+                and M28UnitInfo.IsUnitValid(acu) and M28Utilities.GetDistanceBetweenPositions(start, acu:GetPosition()) <= 200
+                and NavUtils.GetLabel(M28Map.refPathingTypeLand, acu:GetPosition()) == island then
+                return true
+            end
+        end
+        return false
+    end
+
+    local support = GetLandZoneSupportCategoryWanted
+    GetLandZoneSupportCategoryWanted = function(factory, team, state, plateau, base, target,
+            skipAA, shields, stealth, absolvers, skipCombat, skipIndirect, skipScouts)
+        if skipScouts and NeedsSeraphimScout(factory, team, state, plateau, target) then skipScouts = false end
+        return support(factory, team, state, plateau, base, target, skipAA, shields, stealth,
+            absolvers, skipCombat, skipIndirect, skipScouts)
+    end
+end
+
 do
     local LandOwner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
     local LandDuel = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandDuel

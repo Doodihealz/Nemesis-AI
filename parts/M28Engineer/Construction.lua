@@ -1754,6 +1754,19 @@ do
     -- Shoreline engineers can be between navigation cells. Only for a
     -- missing cell, search from a resource in the task's assigned zone.
     -- Stock placement still checks legality, reservations and pathing.
+    local function resourceZone(position)
+        local plateau, cell = M28Map.GetPlateauAndLandZoneReferenceFromPosition(position)
+        if (cell or 0) > 0 then
+            local region = M28Map.tAllPlateaus and M28Map.tAllPlateaus[plateau]
+            local cells = region and region[M28Map.subrefPlateauLandZones]
+            return cells and cells[cell]
+        end
+        local water = M28Map.GetWaterZoneFromPosition(position)
+        local pond = water and M28Map.tiPondByWaterZone and M28Map.tiPondByWaterZone[water]
+        local region = pond and pond > 0 and M28Map.tPondDetails and M28Map.tPondDetails[pond]
+        local cells = region and region[M28Map.subrefPondWaterZones]
+        return cells and cells[water]
+    end
     local locate = GetBlueprintAndLocationToBuild
     GetBlueprintAndLocationToBuild = function(brain, unit, action, category, radius, adjacency,
             origin, queued, neighbour, buildable, cheapest, zone, state, nested, blueprint)
@@ -1772,42 +1785,53 @@ do
             end
             if unsupported then return nil, nil end
         end
-        if brain and brain.NemesisAI and zone and not origin and not nested
+        local recoveredFrom
+        -- The ACU passes a category instead of a build action. Only expand
+        -- that category for an unmapped origin, never on ordinary placement.
+        if brain and brain.NemesisAI and unit and not origin and not nested
             and (action == refActionBuildMex or action == refActionBuildHydro or action == refActionBuildMassStorage
-                or (not action and category and EntityCategoryContains(category, 'ueb1103') and EntityCategoryContains(categories.COMMAND, unit.UnitId)))
-            and LandOwner(brain.M28Team, M28Team, M28Map, M28Overseer) then
+                or (not action and category)) and unit:GetAIBrain() == brain then
             local position = unit:GetPosition()
-            local plateau, cell = M28Map.GetPlateauAndLandZoneReferenceFromPosition(position)
-            if not cell or cell <= 0 then
-                local water = M28Map.GetWaterZoneFromPosition(position)
-                if not water or water <= 0 or (M28Map.tiPondByWaterZone[water] or 0) <= 0 then
-                    local key = M28Map.subrefMexUnbuiltLocations
-                    if action == refActionBuildHydro then key = M28Map.subrefHydroUnbuiltLocations
-                    elseif action == refActionBuildMassStorage then key = M28Map.subrefLZOrWZMassStorageLocationsAvailable end
-                    local best = radius or 0
-                    for _, p in (zone[key] or {}) do
-                        local dist = M28Utilities.GetDistanceBetweenPositions(position, p)
-                        if dist <= best then
-                            local pl, z = M28Map.GetPlateauAndLandZoneReferenceFromPosition(p)
-                            if pl and pl > 0 and z and z > 0 and M28Map.tAllPlateaus[pl][M28Map.subrefPlateauLandZones][z] == zone then
-                                origin, best = p, dist
-                            else
-                                local wz = M28Map.GetWaterZoneFromPosition(p)
-                                local pond = wz and M28Map.tiPondByWaterZone[wz]
-                                if pond and pond > 0 and M28Map.tPondDetails[pond][M28Map.subrefPondWaterZones][wz] == zone then
-                                    origin, best = p, dist
-                                end
-                            end
+            if not resourceZone(position) then
+                local key
+                if action == refActionBuildMex or (not action and category
+                    and M28Utilities.DoesCategoryContainCategory(M28UnitInfo.refCategoryMex, category, true)) then
+                    key = M28Map.subrefMexUnbuiltLocations
+                elseif action == refActionBuildHydro then
+                    key = M28Map.subrefHydroUnbuiltLocations
+                elseif action == refActionBuildMassStorage then
+                    key = M28Map.subrefLZOrWZMassStorageLocationsAvailable
+                end
+                if key then
+                    if not zone or not radius or radius <= 0 or not unit.CanPathTo then return nil, nil end
+                    local best = radius
+                    for _, point in (zone[key] or {}) do
+                        local dist = M28Utilities.GetDistanceBetweenPositions(position, point)
+                        if dist <= best and resourceZone(point) == zone and unit:CanPathTo(point) then
+                            origin, best = point, dist
                         end
                     end
                     if not origin then return nil, nil end
+                    recoveredFrom = position
                 end
             end
         end
+        -- A naval staging yard with an incidental shield is not a dome.
+        if action == refActionBuildShield and category and not blueprint and origin
+            and brain and brain.NemesisAI and not brain.Human and state and not state[M28Map.subrefLZbSharedHumanBase]
+            and GetTerrainHeight(origin[1], origin[3]) >= GetSurfaceHeight(origin[1], origin[3])
+            and LandOwner(brain.M28Team, M28Team, M28Map, M28Overseer) then
+            category = category - categories.AIRSTAGINGPLATFORM
+        end
+        local id, point = locate(brain, unit, action, category, radius, adjacency, origin, queued,
+            neighbour, buildable, cheapest, zone, state, nested, blueprint)
+        -- Re-centering can select a different marker. Enforce the original
+        -- constraints again before applying the usual workforce safeguards.
+        if recoveredFrom and (not id or not point or resourceZone(point) ~= zone
+            or M28Utilities.GetDistanceBetweenPositions(recoveredFrom, point) > radius
+            or not unit:CanPathTo(point)) then return nil, nil end
         if brain and brain.NemesisAI and state and state.NemesisMexRaids
             and (action == refActionBuildMassStorage or action == refActionBuildSecondMassStorage) then
-            local id,point = locate(brain,unit,action,category,radius,adjacency,origin,queued,
-                neighbour,buildable,cheapest,zone,state,nested,blueprint)
             -- An exposed slot is deliberately withheld, not a failed search.
             if point then return id,point end
             return nil,nil
@@ -1821,8 +1845,6 @@ do
             and GetGameTimeSeconds() >= 360 and EntityCategoryContains(reclaimers, unit.UnitId)
             and brain:GetCurrentUnits(reclaimers) <= 2 and brain:GetEconomyStored('ENERGY') >= 1800
             and LandOwner(brain.M28Team,M28Team,M28Map,M28Overseer) then
-            local id, point = locate(brain, unit, action, category, radius, adjacency, origin, queued,
-                neighbour, buildable, cheapest, zone, state, nested, blueprint)
             if id and point and NemesisBuilderExposed(brain, point, 36, 16, 3) then return nil, nil end
             return id, point
         end
@@ -1832,8 +1854,6 @@ do
             and state[M28Map.subrefbEnemiesInThisOrAdjacentLZ] and not state[M28Map.subrefLZbSharedHumanBase]
             and GetGameTimeSeconds() >= 240 and EntityCategoryContains(categories.TECH1 * categories.ENGINEER * categories.LAND,unit.UnitId)
             and brain:GetCurrentUnits(reclaimers) <= 2 and LandOwner(brain.M28Team,M28Team,M28Map,M28Overseer) then
-            local id, point = locate(brain, unit, action, category, radius, adjacency, origin, queued,
-                neighbour, buildable, cheapest, zone, state, nested, blueprint)
             if id and point then
                 local home = M28Map.GetPlayerStartPosition(brain)
                 if M28Utilities.GetDistanceBetweenPositions(home, unit:GetPosition()) < 27
@@ -1841,15 +1861,7 @@ do
             end
             return id, point
         end
-        -- A naval staging yard with an incidental shield is not a dome.
-        if action == refActionBuildShield and category and not blueprint and origin
-            and brain and brain.NemesisAI and not brain.Human and state and not state[M28Map.subrefLZbSharedHumanBase]
-            and GetTerrainHeight(origin[1], origin[3]) >= GetSurfaceHeight(origin[1], origin[3])
-            and LandOwner(brain.M28Team, M28Team, M28Map, M28Overseer) then
-            category = category - categories.AIRSTAGINGPLATFORM
-        end
-        return locate(brain, unit, action, category, radius, adjacency, origin, queued,
-            neighbour, buildable, cheapest, zone, state, nested, blueprint)
+        return id, point
     end
     -- Keep ordinary production behind the pass. Only re-site a new build
     -- if the native choice would put it on the approach or outside the base.

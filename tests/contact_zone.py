@@ -91,3 +91,67 @@ for layout in ('hook/mods/m28-variant/lua/AI', 'lua/AI'):
     print('Contact zone:', layout, flush=True)
     subprocess.run([os.environ['VM'], '/dev/stdin'], input=setup + source[start:end] + '\n' + cases,
                    text=True, check=True, timeout=20)
+
+# Exercise the exact-origin mex repair separately from the strategic wrappers.
+mex_setup = r'''
+local checks=0
+local function check(ok,label) assert(ok,label) checks=checks+1 end
+local home={0,0,0}
+local first={4,0,0}
+local far={18,0,0}
+local zone={MexAvailLoc={first,far}}
+local brain={NemesisAI=true}
+local unit={UnitId='acu',GetPosition=function()return home end,GetAIBrain=function()return brain end}
+local blocked={}
+function unit:CanPathTo(p)return not blocked[p] end
+refActionBuildMex=1 refActionBuildHydro=2 refActionBuildMassStorage=3 refActionBuildShield=29
+M28UnitInfo={refCategoryMex='mex'}
+M28Utilities={GetDistanceBetweenPositions=function(a,b)return math.abs(a[1]-b[1]) end,
+ DoesCategoryContainCategory=function(a,b,all)return b=='uef' or b=='aeon' or b=='cybran' or b=='sera' end}
+local valid=false
+M28Map={subrefMexUnbuiltLocations='MexAvailLoc',subrefPlateauLandZones='M28PlateauLandZones',subrefPondWaterZones='PondWZ',
+ tAllPlateaus={[7]={M28PlateauLandZones={[11]=zone}}},tiPondByWaterZone={},tPondDetails={},
+ GetPlateauAndLandZoneReferenceFromPosition=function(p)
+  if p~=home or valid then return 7,11 end
+ end,GetWaterZoneFromPosition=function()return nil end}
+local calls=0
+local result
+function GetBlueprintAndLocationToBuild(b,u,a,c,r,adj,origin)
+ calls=calls+1 return 'mex',result or origin or home
+end
+'''
+mex_cases = r'''
+local function run(category,origin,task)
+ return GetBlueprintAndLocationToBuild(brain,unit,task,category,10,nil,origin,nil,nil,nil,nil,zone)
+end
+for _,faction in {'uef','aeon','cybran','sera'} do
+ local id,p=run(faction) check(id=='mex' and p==first,'all-faction mex recovery: '..faction)
+end
+valid=true local before=calls local _,p=run('aeon')
+check(p==home and calls==before+1,'valid origin preserved') valid=false
+brain.NemesisAI=false _,p=run('aeon') check(p==home,'M28 preserved') brain.NemesisAI=true
+_,p=run('power') check(p==home,'non-mex preserved')
+_,p=run('aeon',far) check(p==far,'explicit origin preserved')
+blocked[first]=true before=calls _,p=run('aeon')
+check(p==nil and calls==before,'unreachable marker declined') blocked[first]=nil
+result=far _,p=run('aeon') check(p==nil,'final site respects original radius')
+result=first blocked[first]=true _,p=run('aeon') check(p==nil,'blocked resource declined') blocked[first]=nil
+result=nil zone.MexAvailLoc={} _,p=run('aeon') check(p==nil,'no resources declined') zone.MexAvailLoc={first}
+M28Map.tAllPlateaus={} _,p=run('aeon') check(p==nil,'absent land region declined')
+M28Map.tAllPlateaus={[7]={}} _,p=run('aeon') check(p==nil,'absent land cell chain declined')
+M28Map.GetPlateauAndLandZoneReferenceFromPosition=function()return nil,nil end
+M28Map.GetWaterZoneFromPosition=function()return 5 end
+M28Map.tiPondByWaterZone={[5]=2}
+_,p=run('aeon') check(p==nil,'absent pond declined')
+M28Map.tPondDetails={[2]={}} _,p=run('aeon') check(p==nil,'absent water cell chain declined')
+M28Map.tPondDetails={[2]={PondWZ={[5]=zone}}} _,p=run('aeon') check(p==home,'valid water origin preserved')
+print('PASS exact mex origin',checks,'checks')
+'''
+for layout in ('hook/mods/m28-variant/lua/AI', 'lua/AI'):
+    source = (root / layout / 'M28Engineer.lua').read_text()
+    start = source.index('    local function resourceZone(position)')
+    end = source.index('    -- Keep ordinary production behind the pass.', start)
+    body = source[start:end]
+    print('Mex origin:', layout, flush=True)
+    subprocess.run([os.environ['VM'], '/dev/stdin'], input=mex_setup+body+mex_cases,
+                   text=True, check=True, timeout=20)

@@ -144,7 +144,7 @@ local supplied={unit()}
 local answer,limit,list,silent=ConsiderDestroyingLowTechEngineers(unit(),7,supplied,true)
 check(answer=='stock' and limit==7 and list==supplied and silent and stockCalls==1 and killed==0,'M28 cleanup delegates unchanged')
 """ if layout == hook else ""))
-    shoreline = section(layout / 'M28Engineer.lua', '    local locate = GetBlueprintAndLocationToBuild',
+    shoreline = section(layout / 'M28Engineer.lua', '    local function resourceZone(position)',
                         '    -- Keep ordinary production behind the pass.')
     exercise(prefix + 'shoreline resource map indexing', """
 local function refs(t)return setmetatable(t or {},{__index=function(_,k)return k end})end
@@ -162,7 +162,7 @@ local function LandOwner()return owner end
 local refActionBuildPower,refActionBuildSecondPower,refActionBuildThirdPower=4,10,20
 local function EntityCategoryGetUnitList(cat)return cat end
 local pos={0,0,0}
-local unit={GetPosition=function()return pos end}
+local unit={GetPosition=function()return pos end,GetAIBrain=function()return brain end,CanPathTo=function()return true end}
 local land={10,0,0,pl=7,z=11}
 local sea={20,0,0,wz=13}
 local data={MexAvailLoc={land,sea}}
