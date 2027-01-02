@@ -4,6 +4,14 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Home expansion and reclaim in v449
+
+After the opening build, idle T1 engineers check nearby mass points across zone boundaries. A lone builder handles short trips near the starting base. With another builder available, Nemesis also checks the next ring. It keeps the regular expansion plan for longer routes.
+
+Spare engineers can pick up abandoned reclaim orders. They check for danger before choosing a target and before adding nearby trees, rocks or wrecks to the queue. When reclaim income is low, a spare builder can collect close to home once the opening economy has enough engineers.
+
+Across 12 paired ten-minute openings against M28 Adaptive and AIx Rush, v449 finished with **275 extractors vs 269** and reclaimed **88,103 mass vs 87,243** in v448. Six fresh eight-minute pairs also gained three extractors and 276 reclaimed mass in total. In that smaller sample, extractor time within 100 units of spawn fell 0.8% and enemy mass destroyed per mass lost fell 3.4%. These headless 1v1 checks used six maps, all four factions, full vision and 1.0 multipliers. They measure openings only.
+
 ## Defense changes in v448
 
 Nemesis now checks whether a new fixed shield would share incoming damage with nearby domes. It favors a site with fewer overlaps when it can still cover the same priority buildings. Ordinary shield requests move on to exposed targets. Critical structures can still request a second dome.

@@ -352,7 +352,21 @@ do
     -- The inherited energy search can reject every energy candidate.
     -- Look locally first for energy jobs and for idle workers between tasks.
     local nearby = import('/mods/nemesis-ai/lua/AI/NemesisReclaim.lua').Nearby
-    local function patchWorker(unit,state,team,energy,radius,priority)
+    -- Cancelled prop orders can leave the worker on the prop's list.
+    -- Check both directions for our workers. Never change shared lists.
+    local function reserved(brain,prop)
+        for _,u in prop[reftUnitsReclaimingUs] or {} do
+            if M28UnitInfo.IsUnitValid(u) then
+                if u:GetAIBrain()~=brain then return true end
+                for _,target in u[reftUnitsWeAreReclaiming] or {} do
+                    if target==prop then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    local function patchWorker(unit,state,team,energy,radius,priority,shortJob)
         local brain=unit:GetAIBrain()
         local now=GetGameTimeSeconds()
         if not brain.NemesisAI or brain.Human or brain.M28Easy or brain.NemesisFallback
@@ -365,14 +379,22 @@ do
             or not LandOwner(team,M28Team,M28Map,M28Overseer)
             or NemesisBuilderExposed(brain,unit:GetPosition(),36,22,5) then return end
         local dist=M28Utilities.GetDistanceBetweenPositions
+        local pos=unit:GetPosition()
+        local function safe(p)
+            return not NemesisBuilderExposed(brain,p,38,26,7) and not M28Conditions.IsTargetNearActiveNukeTarget(p,team,65)
+        end
         local function available(prop,point)
-            return prop.CachePosition and not prop[M28Map.refbUnreachableReclaim]
-                and M28Utilities.IsTableEmpty(prop[reftUnitsReclaimingUs]) and M28Conditions.IsLocationInPlayableArea(point)
+            -- A builder who could otherwise expand may sweep a nearby
+            -- cluster, but only walk for a substantial mass return.
+            if shortJob and (prop.MaxMassReclaim or 0)*(prop.ReclaimLeft or 1)
+                < math.max(0.1,dist(pos,point)-5) then return false end
+            if not prop.CachePosition or prop[M28Map.refbUnreachableReclaim]
+                or reserved(brain,prop) or not M28Conditions.IsLocationInPlayableArea(point) or not safe(point) then return false end
+            return dist(pos,point)<=12 or safe({(pos[1]+point[1])*0.5,0,(pos[3]+point[3])*0.5})
         end
         local best,props=nearby(brain,unit,radius,available,energy)
         if not best then return end
         local p=best.CachePosition
-        if NemesisBuilderExposed(brain,p,38,26,7) or M28Conditions.IsTargetNearActiveNukeTarget(p,team,65) then return end
         M28Orders.IssueTrackedReclaim(unit,best,false,'NemPatch',false,true)
         local q=unit[M28Orders.reftiLastOrders]
         if not q or not q[1] or q[1][M28Orders.subrefoOrderUnitTarget]~=best then return end
@@ -382,8 +404,8 @@ do
         for _,prop in props do
             if prop~=best and not prop:BeenDestroyed() and (prop.ReclaimLeft or 1)>0
                 and ((energyRoom and (prop.MaxEnergyReclaim or 0)>0) or (massRoom and (prop.MaxMassReclaim or 0)>0))
-                and available(prop,prop.CachePosition) and dist(p,prop.CachePosition)<6
-                and dist(unit:GetPosition(),prop.CachePosition)<=radius and unit:CanPathTo(prop.CachePosition) then
+                and prop.CachePosition and dist(p,prop.CachePosition)<6 and dist(pos,prop.CachePosition)<=radius
+                and available(prop,prop.CachePosition) and unit:CanPathTo(prop.CachePosition) then
                 M28Orders.IssueTrackedReclaim(unit,prop,true,'NemPatch',false,true)
                 count=count+1
                 if count>=5 then break end
@@ -393,6 +415,126 @@ do
         local x,z=M28Map.GetReclaimSegmentsFromLocation(p)
         TrackEngineerAction(unit,refActionReclaimArea,false,priority or 1,nil,{x,z})
         return true
+    end
+
+    -- Cache only the static home ring. Check the live zone and build
+    -- queue again even if the same site was free on the last pass.
+    local function homePoints(brain,home)
+        if brain.NemesisHomeMass then return brain.NemesisHomeMass end
+        local points={}
+        for _,p in M28Map.tMassPoints do
+            local depth=M28Utilities.GetDistanceBetweenPositions(home,p)
+            if depth<=60 and M28Conditions.IsLocationInPlayableArea(p) then
+                points[table.getn(points)+1]={p,depth}
+            end
+        end
+        brain.NemesisHomeMass=points
+        return points
+    end
+
+    local function openPoint(p,team)
+        local area,intel=M28Map.GetLandOrWaterZoneData(p,true,team)
+        if not area or not intel or area[M28Map.subrefbPacifistArea] or intel[M28Map.subrefLZbSharedHumanBase]
+            or intel[M28Map.subrefbDangerousEnemiesInThisLZ] or (intel[M28Map.refiEnemyAirToGroundThreat] or 0)>0 then return end
+        for _,marker in area[M28Map.subrefMexUnbuiltLocations] or {} do
+            if M28Utilities.GetDistanceBetweenPositions(p,marker)<0.5 then return true end
+        end
+    end
+
+    local function claimNearby(u,brain,team,now,spare)
+        if now<(brain.NemesisClaimAfter or 0) or brain:GetEconomyStored('ENERGY')<180
+            or M28Team.tTeamData[team][M28Team.subrefbTeamIsStallingEnergy] then return end
+        local dist=M28Utilities.GetDistanceBetweenPositions
+        local pos,home=u:GetPosition(),M28Map.GetPlayerStartPosition(brain)
+        if dist(pos,home)>96 then return end
+        local function danger(p)
+            return M28Conditions.IsTargetNearActiveNukeTarget(p,team,65) or NemesisBuilderExposed(brain,p,48,24,7)
+        end
+        -- A sole builder can fill a short gap in the core. With spare
+        -- capacity also consider the next ring, including adjacent zones.
+        local range=spare and 36 or 24
+        local best,cost,id
+        for _,entry in homePoints(brain,home) do
+            local p,depth=entry[1],entry[2]
+            local travel=dist(pos,p)
+            local score=travel+depth*0.5
+            if (spare or depth<=40) and travel<=range and (not cost or score<cost) and openPoint(p,team) then
+                if not id then
+                    id=M28Factory.GetBlueprintThatCanBuildOfCategory(brain,M28UnitInfo.refCategoryT1Mex,u)
+                    if not id or not u:CanBuild(id) or M28UnitInfo.IsUnitRestricted(id,brain:GetArmyIndex()) or danger(pos) then return end
+                end
+                local pl,z=M28Map.GetPlateauAndLandZoneReferenceFromPosition(p)
+                if (pl or 0)>0 and (z or 0)>0 and brain:CanBuildStructureAt(id,p)
+                    and CanBuildAtLocation(brain,id,p,pl,z,nil,false,true,false,false,true)
+                    and not NemesisMexUnsafe(brain,p) and not danger(p) and u:CanPathTo(p)
+                    and not danger({(pos[1]+p[1])*0.5,0,(pos[3]+p[3])*0.5}) then
+                    best,cost=p,score
+                end
+            end
+        end
+        if not best then return end
+        M28Orders.IssueTrackedBuild(u,best,id,false,'NemHomeMex',false)
+        local q=u[M28Orders.reftiLastOrders]
+        local last=q and q[u[M28Orders.refiOrderCount]]
+        if not last or last[M28Orders.subrefiOrderType]~=M28Orders.refiOrderIssueBuild
+            or last[M28Orders.subrefsOrderBlueprint]~=id or dist(best,last[M28Orders.subreftOrderPosition])>0.5 then return end
+        TrackEngineerAction(u,refActionBuildMex,true,1)
+        brain.NemesisClaimAfter=now+12
+        return true
+    end
+
+    local function localEconomy(first,state,data,team,spare)
+        local brain=first[1]:GetAIBrain()
+        local now=GetGameTimeSeconds()
+        if not brain.NemesisAI or brain.M28Team~=team or brain.NemesisFallback or brain.Human or brain.M28Easy
+            or brain.NemesisPersonality~='nemesisai' or now<(state.NemesisLocalCheck or 0) or now<95
+            or data[M28Map.subrefbPacifistArea] or state[M28Map.subrefLZbSharedHumanBase]
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ] or (state[M28Map.refiEnemyAirToGroundThreat] or 0)>0
+            or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain then return end
+        state.NemesisLocalCheck=now+3
+        local index=math.mod(state.NemesisHomeIndex or 0,table.getn(first))+1
+        state.NemesisHomeIndex=index
+        local u=first[index]
+        if u:GetAIBrain()~=brain or EntityCategoryContains(categories.POD,u.UnitId)
+            or not u:IsIdleState() or u[refiAssignedAction] or u:GetFractionComplete()<1
+            or u[refiPlateauAndZoneTravelingBeforeTempReclaimOrder] or u:GetFocusUnit() then return end
+        if brain.NemesisSeaUntil or not EntityCategoryContains(groundEngineers,u.UnitId)
+            or u[refbPrimaryBuilder] or u[M28UnitInfo.refbSpecialMicroActive] or u:IsPaused()
+            or u:IsUnitState('Attached') or u:GetCommandQueue()[1]
+            or not (M28Orders.bDontConsiderCombinedArmy or u.M28Active)
+            or now-(u[M28UnitInfo.refiTimeLastTriedRetreating] or -100)<8 then return end
+        if claimNearby(u,brain,team,now,spare) then return index end
+
+        -- Keep one collector on short jobs while the other builders expand.
+        if not spare or now<120 or now<(brain.NemesisPatchDue or 0)
+            or brain:GetEconomyStoredRatio('MASS')>=0.75 or brain:GetEconomyStored('ENERGY')<160
+            or brain:GetCurrentUnits(groundEngineers)<8
+            or M28Utilities.GetDistanceBetweenPositions(u:GetPosition(),M28Map.GetPlayerStartPosition(brain))>80
+            or not M28Utilities.IsTableEmpty(data[M28Map.subrefMexUnbuiltLocations]) then return end
+        -- A zone boundary can split the opening resource cluster.
+        -- Leave a builder free to expand while the next zone still needs it.
+        if now<240 then
+            for _,entry in homePoints(brain,M28Map.GetPlayerStartPosition(brain)) do
+                if openPoint(entry[1],team) then return end
+            end
+        end
+        -- Keep builders on the normal economy plan while salvage is
+        -- already flowing. Sample income again after a quiet period.
+        local total=brain:GetArmyStat('Economy_Reclaimed_Mass',0).Value
+        local sample=brain.NemesisReclaimSample
+        if not sample or now>=sample.at+30 then
+            local rate=sample and (total-sample.total)/(now-sample.at) or total/now
+            sample={at=now,total=total,active=rate>=2}
+            brain.NemesisReclaimSample=sample
+        end
+        if sample.active then return end
+        local worker=brain.NemesisHomeCollector
+        if M28UnitInfo.IsUnitValid(worker) and working(worker) then return end
+        if patchWorker(u,state,team,false,now<240 and 12 or 20,1,true) then
+            brain.NemesisHomeCollector=u
+            brain.NemesisPatchDue=now+5
+            return index
+        end
     end
 
     -- Keep the existing pass opening. Everywhere else the regular
@@ -1493,12 +1635,12 @@ do
         local first = available and available[1]
         if not water and first and first[1] then
             local spare = first[2] or available[2][1] or available[3][1]
-            local index
-            if expand(first[1], state, data, team) or fortify(first[1], state, data, team)
+            local index=localEconomy(first,state,data,team,spare)
+            if not index and (expand(first[1], state, data, team) or fortify(first[1], state, data, team)
                 or (spare and passPatch(first[1],state,data,team))
-                or (spare and collect(first[1], state, data, team, plateau, zone)) then
+                or (spare and collect(first[1], state, data, team, plateau, zone))) then
                 index = 1
-            elseif core and (GetGameTimeSeconds()>=240 or (GetGameTimeSeconds()>=134 and first[1]:GetAIBrain().NemesisPass)) then
+            elseif not index and core and (GetGameTimeSeconds()>=240 or (GetGameTimeSeconds()>=134 and first[1]:GetAIBrain().NemesisPass)) then
                 -- Try one worker per pass. A worker under fire should not
                 -- block a safe one at the other end of the base.
                 local candidate = math.mod(state.NemesisSalvageIndex or 0, table.getn(first)) + 1
@@ -1710,17 +1852,28 @@ do
         end
         if state[M28Map.subrefbDangerousEnemiesInThisLZ] then return end
         if M28Map.bReclaimManagerActive and now >= (brain.NemesisPatchDue or 0) then
+            local budget=3
             for tech=1,3 do
-                local tried=false
                 for _,u in spares[tech] or {} do
                     if eligible(u,brain,now) then
-                        brain.NemesisPatchDue=now+2
-                        NemesisSweepSpare(u,state,team,now)
-                        tried=true
-                        break
+                        if NemesisSweepSpare(u,state,team,now) then
+                            brain.NemesisPatchDue=now+2
+                            -- Let other spare workers assist after the opening.
+                            budget=0
+                            break
+                        end
+                        budget=budget-1
+                        -- Keep the ordinary cadence when storage or total
+                        -- reclaim is ample. A miss during scarcity costs no cooldown.
+                        if budget==2 and (brain:GetEconomyStoredRatio('MASS')>=0.75
+                            or brain:GetArmyStat('Economy_Reclaimed_Mass',0).Value>=now*2) then
+                            brain.NemesisPatchDue=now+2
+                            budget=0
+                        end
+                        if budget==0 then break end
                     end
                 end
-                if tried then break end
+                if budget==0 then break end
             end
         end
         if now<600 or not LandDuel(brain,M28Team,M28Map,M28Overseer,true) then return end
