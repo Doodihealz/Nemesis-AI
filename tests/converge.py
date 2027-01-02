@@ -54,6 +54,7 @@ local function make(id,hp,x,enemy)
  function u:GetMaxHealth()return self.max end
  function u:GetFractionComplete()return self.complete or 1 end
  function u:IsUnitState(s)readable(self)return self[s]end
+ function u:IsIdleState()return self.idle end
  return u
 end
 local a,b,c=make('tank',1500,0,false),make('tank',1500,1,false),make('tank',1500,-60,false)
@@ -183,6 +184,17 @@ test(not run(pack)[1] and moves==6 and reads==0,'isolated ACU, group follows vis
 local left,right=pack[1].M28OrdersLastOrders[1],pack[2].M28OrdersLastOrders[1]
 test(left[2][1]>24 and left[2][3]*right[2][3]<0,'lead movement on opposite sides')
 test(not run(pack)[1] and moves==6,'nearby goals do not churn')
+-- A moving target can shift the requested goal by more than the existing
+-- three-unit position tolerance. Only an active, owned move can be reused.
+now=101 target.pos[1]=24
+test(not run(pack)[1] and moves==6 and pack[1].M28OrdersLastOrders[1]==left,'preserve accepted lead')
+pack[1].idle=true
+test(not run(pack)[1] and moves==7,'idle tank receives a fresh move immediately')
+pack[1].idle=nil
+now=103
+test(not run(pack)[1] and moves==12,'three seconds from original acceptance, no sliding renewal')
+target.pos[1]=20
+
 target.visible=false before=clears
 test(run(pack)==pack and clears==before+6 and reads==0,'release flank on lost vision')
 target.visible=true brain.cover=nil

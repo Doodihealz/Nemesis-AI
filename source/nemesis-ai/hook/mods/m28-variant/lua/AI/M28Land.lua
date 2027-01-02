@@ -98,10 +98,17 @@ do
         return plans
     end
 
-    local function commit(u,brain,target,goal)
+    local function commit(u,brain,target,goal,now)
         local old = u[M28Orders.reftiLastOrders]
         local before = old and old[1]
         if goal then
+            -- The group has just passed all visibility, path and blast checks.
+            -- Give an accepted move time to run before recomputing its heading.
+            if before and before.NemesisConverge == brain and before.NemesisCutoff == target
+                and before[M28Orders.subrefiOrderType] == M28Orders.refiOrderIssueMove
+                and (before.NemesisLeadUntil or 0) > now and not u:IsIdleState() then
+                return true
+            end
             M28Orders.IssueTrackedMove(u,goal,3,false,'NemInterceptACU',false)
         else
             M28Orders.IssueTrackedAttack(u,target,false,'NemConvergeACU',false)
@@ -117,6 +124,7 @@ do
                 return false
             end
             first.NemesisCutoff = target
+            if first ~= before then first.NemesisLeadUntil = now + 3 end
         elseif first[M28Orders.subrefiOrderType] ~= M28Orders.refiOrderIssueAttack
             or first[M28Orders.subrefoOrderUnitTarget] ~= target then
             return false
@@ -173,7 +181,7 @@ do
         if best then
             accepted, count = {}, 0
             for _, u in shooters do
-                if commit(u,brain,best,goals and goals[u]) then
+                if commit(u,brain,best,goals and goals[u],now) then
                     accepted[u],count = true,count+1
                 end
             end

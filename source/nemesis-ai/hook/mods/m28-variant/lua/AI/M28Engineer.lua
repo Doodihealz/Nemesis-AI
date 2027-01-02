@@ -2652,3 +2652,68 @@ do
         if M28Map.NemesisStructureZoneReady(mex,true) then return record(engineer,mex) end
     end
 end
+
+-- A coarse path endpoint can be in the defended zone even when the
+-- interpolated point or a subsequent cliff adjustment falls outside.
+-- Keep valid search origins and all long-range threat offsets intact.
+do
+    local landOwner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+    local nav = M28Utilities.NavUtils
+    local inherited = GetStartSearchPositionForEmergencyPD
+
+    local function inZone(pos, plateau, zone)
+        local p,z = M28Map.GetPlateauAndLandZoneReferenceFromPosition(pos)
+        return p == plateau and z == zone
+    end
+
+    local function recover(enemy, mid, plateau, zone, distance)
+        local layer = M28Map.refPathingTypeLand
+        local route = nav.DetailedPathTo(layer,enemy,mid)
+        if not route then
+            -- Connected endpoints can still have no detailed route.
+            -- Only sample toward the midpoint on connected terrain.
+            if not nav.CanPathTo(layer,mid,enemy) then return end
+            route = {}
+        end
+        local previous, travel = enemy, 0
+        local minimum = math.max(30, distance * 0.6)
+        -- Walk the detailed route in travel order. Test the actual
+        -- interpolated position, including the last leg to the midpoint.
+        local count = table.getn(route)
+        for i = 1, count + 1 do
+            local nextPoint = route[i] or mid
+            local length = M28Utilities.GetDistanceBetweenPositions(previous,nextPoint)
+            if length > 0 and travel + length >= minimum then
+                local offset = math.max(0,minimum-travel)
+                -- Even a long final leg can cross the zone between waypoints.
+                -- Include its end, without sampling more than 8 subdivisions.
+                local steps = math.min(8,math.ceil((length-offset)/5))
+                for step = 0,steps do
+                    local fraction = (offset+(length-offset)*step/math.max(1,steps))/length
+                    local x = previous[1] + (nextPoint[1]-previous[1]) * fraction
+                    local z = previous[3] + (nextPoint[3]-previous[3]) * fraction
+                    local point = {x,GetTerrainHeight(x,z),z}
+                    if inZone(point,plateau,zone) and GetSurfaceHeight(x,z) <= point[2]+0.1
+                        and M28Utilities.GetDistanceBetweenPositions(point,enemy) >= 30
+                        and nav.CanPathTo(layer,mid,point) then return point end
+                end
+            end
+            previous, travel = nextPoint, travel + length
+        end
+    end
+
+    GetStartSearchPositionForEmergencyPD = function(enemy,mid,plateau,zone,cell,state,tech)
+        local original = inherited(enemy,mid,plateau,zone,cell,state,tech)
+        if not original or inZone(original,plateau,zone)
+            or (state[M28Map.subrefiNearbyEnemyLongRangeDFThreat] or 0) > 0
+            or not M28Utilities.IsTableEmpty(state[M28Map.subreftoAllNearbyEnemyT2ArtiUnits]) then return original end
+        local distance = M28Utilities.GetDistanceBetweenPositions(enemy,mid)
+        if distance < (tech >= 2 and 70 or 45) then return original end
+        for team,entry in cell[M28Map.subrefLZTeamData] or {} do
+            if entry == state and landOwner(team,M28Team,M28Map,M28Overseer) then
+                return recover(enemy,mid,plateau,zone,distance) or original
+            end
+        end
+        return original
+    end
+end

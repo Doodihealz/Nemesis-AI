@@ -4,6 +4,26 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Point defense and commander pursuit in v462
+
+When an emergency point-defense search starts outside the intended land zone, Nemesis checks the actual points along a route back toward the zone center. It retains a valid search origin and respects existing artillery and long-range threat adjustments. If the navigation system reports connected land without giving a detailed route, Nemesis checks points toward the center for dry ground and a usable path.
+
+Tanks pursuing an isolated commander can keep the same accepted move for up to three seconds. Nemesis still checks visibility, escorts, firing range, pathing and allied commander blast safety each update. An idle tank can receive a new order immediately.
+
+| Paired checks | v461 | v462 |
+|---|---:|---:|
+| Search origins inside the requested plateau and zone | 1,477 / 1,634 | 1,634 / 1,634 |
+| Reachable origins with a nearby buildable defense site | 1,431 / 1,634 | 1,572 / 1,634 |
+| Frozen Isis subset with a usable site | 112 / 124 | 124 / 124 |
+| Enemy commanders killed within 45 seconds | 24 / 48 | 26 / 48 |
+| Interception move requests | 2,115 | 820 |
+
+The placement tests sampled 1,634 approaches in 14 paired headless sessions on Frozen Isis, Badlands, Painted Desert, Icelands and Valley Passage. They tested up to nine nearby build positions in the intended zone. The final 575 checks used a separate set of approaches and improved from 499 to 545 usable origins. Actual construction and damage dealt by a completed turret were outside the test.
+
+The combat tests placed six to eight tanks near a wounded M28 AIx Rush commander. The 32 confirmation pairs produced 17 and 18 kills respectively. Average enemy health lost at 20 seconds fell 0.4% across all 48 pairs. The friendly commander survived every case, and the 16 additional safety scenarios produced the same outcomes for both versions. Tank losses remained high. These figures measure a specific maneuver and cannot establish a match win rate.
+
+Three ordinary ten-minute openings produced identical end scores. Valley Passage hit the same M28 observer error on both versions and was excluded.
+
 ## Runtime fixes in v461
 
 In Eradication, losing a commander can leave a functioning army with very little mass storage. Nemesis now checks current capacity before treating a small full bank as surplus. Engineers keep reclaiming in that situation. When an army is actually defeated, land and naval control pass to an active teammate if one remains.
