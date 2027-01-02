@@ -202,12 +202,77 @@ do
         return safe
     end
 
+    -- A down or unfinished generator can come back online. Count its
+    -- planned sphere too, using the live size after a Cybran upgrade.
+    local function domes(brain, target, radius)
+        local result = {}
+        for _,unit in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryFixedShield, target, radius, 'Ally') do
+            if M28UnitInfo.IsUnitValid(unit) and not EntityCategoryContains(categories.AIRSTAGINGPLATFORM,unit.UnitId) then
+                local spec = unit:GetBlueprint().Defense.Shield
+                local live = unit.MyShield
+                if spec and spec.ShieldSize and not (live and live.ShieldType == 'Personal') then
+                    local p = unit:GetPosition()
+                    local size = live and live.Size or spec.ShieldSize
+                    local y = p[2] + (live and live.ShieldVerticalOffset or spec.ShieldVerticalOffset or 0)
+                    result[table.getn(result)+1] = {p[1], y, p[3], size*0.5}
+                end
+            end
+        end
+        return result
+    end
+
+    -- The engine shares damage between intersecting spheres. Even a
+    -- narrow intersection relays a full spill, so count links, not area.
+    local function links(neighbours, point, height, radius)
+        local count = 0
+        for _,d in neighbours do
+            local x,y,z = point[1]-d[1],height-d[2],point[3]-d[3]
+            local reach = radius + d[4]
+            if x*x + y*y + z*z < reach*reach then count = count + 1 end
+        end
+        return count
+    end
+
+    local function alreadyCovered(brain, target, second)
+        local p = target:GetPosition()
+        local wanted = second and 2 or 1
+        for _,d in domes(brain,p,35) do
+            local x,y,z = p[1]-d[1],p[2]-d[2],p[3]-d[3]
+            local inset = d[4]-2
+            if inset > 0 and x*x + y*y + z*z <= inset*inset then
+                wanted = wanted-1
+                if wanted == 0 then return true end
+            end
+        end
+        return false
+    end
+
     -- Use the regular first-shield task. Critical infrastructure keeps its
     -- priority, while an exposed mex needn't wait for the experimental era.
     local firstShield = GetBPMinTechAndUnitForFixedShields
     local t2Shield = {'ueb4202','uab4202','urb4202','xsb4202'}
     GetBPMinTechAndUnitForFixedShields = function(data,state,team,core,low,power,second,zone,plateau)
         local bp,tech,target = firstShield(data,state,team,core,low,power,second,zone,plateau)
+        -- A covered high-value unit may keep winning the native ranking.
+        -- Retry on a private list so the next exposed asset gets its turn.
+        if bp > 0 and target and plateau ~= 0 then
+            local owner = LandOwner(team,M28Team,M28Map,M28Overseer)
+            if owner and (not WorthShielding(target,second) or alreadyCovered(owner,target,second)) then
+                local open = {}
+                local field = M28Map.reftoLZUnitWantingFixedShield
+                for _,u in state[field] or {} do
+                    if u ~= target and WorthShielding(u,second) and not alreadyCovered(owner,u,second) then
+                        open[table.getn(open)+1] = u
+                    end
+                end
+                if open[1] then
+                    local view = setmetatable({[field]=open},{__index=state})
+                    bp,tech,target = firstShield(data,view,team,core,low,power,second,zone,plateau)
+                else
+                    bp,target = 0,nil
+                end
+            end
+        end
         local raids = state.NemesisMexRaids
         if not raids or second or plateau == 0 or (bp > 0 and WorthShielding(target,false))
             or not LandOwner(team,M28Team,M28Map,M28Overseer) then return bp,tech,target end
@@ -251,9 +316,57 @@ do
         return bp,tech,target
     end
 
-    -- ShieldSize is a diameter. Account for the vertical offset and slope
-    -- so the protected structure's base is inside the actual sphere.
+    -- Keep the native pick if spacing costs us another protected asset,
+    -- the roll-off path, or the only usable pad. Special templates own
+    -- their exact sites. The normal scorer breaks ties among better pads.
     local site = GetBestBuildLocationForTarget
+    local function separate(builder, bp, target, options, limit, pos, shield, avoid)
+        local brain = builder:GetAIBrain()
+        local radius = shield.ShieldSize*0.5
+        local offset = shield.ShieldVerticalOffset or 0
+        local neighbours = domes(brain,target,limit+radius+35)
+        local y = GetSurfaceHeight(pos[1],pos[3])
+        local best = links(neighbours,pos,y+offset,radius)
+        if best == 0 then return pos end
+        local keep = {}
+        for _,u in brain:GetUnitsAroundPoint(valuable, pos, radius, 'Ally') do
+            if M28UnitInfo.IsUnitValid(u) and inside(shield,{pos[1],y,pos[3]},u:GetPosition()) then
+                keep[table.getn(keep)+1] = u:GetPosition()
+            end
+        end
+        local function covers(p)
+            for _,asset in keep do
+                if not inside(shield,p,asset) then return false end
+            end
+            return true
+        end
+        local function usable(p)
+            local plateau,zone = M28Map.GetPlateauAndLandZoneReferenceFromPosition(p)
+            return (plateau or 0)>0 and (zone or 0)>0
+                and CanBuildAtLocation(brain,bp,p,plateau,zone,nil,false,true,true,true,false)
+                and NavUtils.CanPathTo('Land',builder:GetPosition(),p)
+        end
+        local pads = {}
+        for _,p in options do
+            local x,z = p[1]-target[1],p[3]-target[3]
+            local h = GetSurfaceHeight(p[1],p[3])
+            local dy = h + offset - target[2]
+            local count = links(neighbours,p,h+offset,radius)
+            if (count < best or (count == best and pads[1])) and x*x+z*z <= limit*limit
+                and x*x+z*z+dy*dy <= (radius-2.5)*(radius-2.5)
+                and covers({p[1],h,p[3]}) and M28Conditions.IsLocationInPlayableArea(p)
+                and brain:CanBuildStructureAt(bp,p)
+                and usable(p) then
+                if count < best then best,pads = count,{} end
+                pads[table.getn(pads)+1] = p
+            end
+        end
+        if pads[1] then
+            return site(builder,bp,target,pads,limit,true,false,true,avoid) or pos
+        end
+        return pos
+    end
+
     GetBestBuildLocationForTarget = function(builder, bp, target, options, radius, retry, exact, overlap, avoid)
         if target and bp and options and EntityCategoryContains(M28UnitInfo.refCategoryMassStorage,bp)
             and builder:GetAIBrain().NemesisAI then
@@ -284,7 +397,10 @@ do
         if pos then
             local dx, dz = pos[1]-target[1], pos[3]-target[3]
             local dy = GetSurfaceHeight(pos[1],pos[3]) + offset - (target[2] or GetSurfaceHeight(target[1],target[3]))
-            if dx*dx + dz*dz + dy*dy <= r*r then return pos end
+            if dx*dx + dz*dz + dy*dy <= r*r then
+                if exact or not options or not target[2] or builder:GetAIBrain().Human then return pos end
+                return separate(builder,bp,target,options,math.min(radius or limit,limit),pos,shield,avoid)
+            end
         end
     end
 

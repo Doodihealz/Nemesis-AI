@@ -33,8 +33,9 @@ local function GetGameTimeSeconds() return tick end
 local function EntityCategoryContains(category,id)
     return (category==1 and id=='worker') or (category==2 and id=='hydro') or (category==4 and id=='transport')
 end
-''' + guard + '''
+''' + guard + (root/'lua/AI/NemesisReclaim.lua').read_text() + '''
 local function import(path)
+    if string.find(path,'NemesisReclaim.lua',1,true) then return {Nearby=Nearby} end
     if string.find(path,'NemesisStrategy') then return {LandDuel=LandDuel,LandOwner=LandOwner,BuildReach=BuildReach} end
     if string.find(path,'M28Overseer') then return M28Overseer end
     if string.find(path,'M28Conditions') then return M28Conditions end

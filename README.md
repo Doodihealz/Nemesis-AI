@@ -4,7 +4,15 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
-## Performance
+## Defense changes in v448
+
+Nemesis now checks whether a new fixed shield would share incoming damage with nearby domes. It favors a site with fewer overlaps when it can still cover the same priority buildings. Ordinary shield requests move on to exposed targets. Critical structures can still request a second dome.
+
+On crowded fronts, a Cybran commander under heavy pressure can place the first Cerberus closer to home. A spare engineer can collect nearby wrecks on the protected side of a healthy T2 gun after higher-priority work is assigned.
+
+In 40 paired, one-minute engine scenarios covering T2 and T3 shields from all four factions, the protected building spent **54.9%** of the time under an active dome, up from **52.0%** in v447. Nine scenarios improved and 31 tied. The tests used scripted hits and included power interruptions. These figures measure shield coverage. Full-match reclaim gains remain unproven.
+
+## Opening performance in v447
 
 **Nemesis v447** destroyed more enemy mass per unit of mass lost than the original v207 and both FA Remastered M28AI v326 opponents in these tests. Each row uses a separate sample. The ten-minute cutoff measures opening performance and cannot establish a win rate.
 

@@ -1110,6 +1110,24 @@ do
             local id = M28Factory.GetBlueprintThatCanBuildOfCategory(brain, heavyPost, acu)
             if not id or not acu:CanBuild(id) or M28UnitInfo.IsUnitRestricted(id, armyIndex) then return false end
             local aim = M28Utilities.MoveInDirection(node, forward + postAngles[count + 1], 9, true, true, false)
+            if count == 0 and acu.UnitId == 'url0001' and id == 'urb2301'
+                and brain.NemesisPersonality == 'nemesisai' and team[M28Team.subreftoEnemyBrains][4]
+                and distance(node, home) > 42 and distance(pos, home) < distance(node, home) then
+                local threats = 0
+                for _, enemy in brain:GetUnitsAroundPoint(response + categories.COMMAND, home, 80, 'Enemy') do
+                    if seen(enemy, armyIndex) then
+                        threats = threats + 1
+                        if threats >= 6 then break end
+                    end
+                end
+                if threats >= 6 then
+                    local inside = M28Utilities.MoveInDirection(node, forward + 180, 16, true, true, false)
+                    if distance(pos, inside) <= 26 and NavUtils.CanPathTo('Land', pos, inside)
+                        and not M28Conditions.IsTargetNearActiveNukeTarget(inside, brain.M28Team, 65) then
+                        aim = inside
+                    end
+                end
+            end
             if not NavUtils.CanPathTo('Land', pos, aim) then return false end
             ACUBuildUnit(brain, acu, heavyPost, 4, 9, nil, nil, aim)
         else

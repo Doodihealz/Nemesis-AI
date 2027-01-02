@@ -1567,6 +1567,67 @@ do
             and not u:IsUnitState('Capturing') and not u:GetFocusUnit() and not u:GetCommandQueue()[1]
     end
 
+    local LandOwner = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').LandOwner
+    local nearby = import('/mods/nemesis-ai/lua/AI/NemesisReclaim.lua').Nearby
+    -- The zone can remain contested after a gun secures its home side.
+    -- Only spare workers may take visible wrecks with a few steps of travel.
+    local function protectedReclaim(brain,u,team,now)
+        if not brain.NemesisCloseFront or brain.NemesisPersonality~='nemesisai' or brain.NemesisSeaUntil
+            or not M28Map.bReclaimManagerActive or now<(brain.NemesisFortReclaimAfter or 0)
+            or LandOwner(team,M28Team,M28Map,M28Overseer)~=brain
+            or brain:GetEconomyStoredRatio('MASS')>=0.85 or brain:GetEconomyStored('ENERGY')<160 then return end
+        local dist=M28Utilities.GetDistanceBetweenPositions
+        local pos,home=u:GetPosition(),M28Map.GetPlayerStartPosition(brain)
+        if M28Conditions.IsTargetNearActiveNukeTarget(pos,team,65)
+            or NemesisBuilderExposed(brain,pos,36,22,5) then return end
+        local gun
+        for _,v in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryPD*categories.TECH2,pos,24,'Ally') do
+            if M28UnitInfo.IsUnitValid(v) and v:GetAIBrain()==brain and v:GetFractionComplete()==1
+                and M28UnitInfo.GetUnitHealthPercent(v)>=0.8 then
+                local p=v:GetPosition()
+                if dist(home,p)>30 and dist(home,pos)<dist(home,p)-3 then gun=p break end
+            end
+        end
+        if not gun then return end
+        local bp=u:GetBlueprint()
+        local reach=math.max(0,(bp.Economy.MaxBuildDistance or 5)-0.25)
+        local radius=math.min(reach+6,12,math.max(0,(bp.Intel and bp.Intel.VisionRadius or 0)-1))
+        if radius<=0 then return end
+        local dx,dz=gun[1]-home[1],gun[3]-home[3]
+        local length=dx*dx+dz*dz
+        local function available(prop,p)
+            if (prop.MaxMassReclaim or 0)*(prop.ReclaimLeft or 1)<4 or not prop.CachePosition
+                or prop[M28Map.refbUnreachableReclaim] or not M28Utilities.IsTableEmpty(prop[reftUnitsReclaimingUs])
+                or not M28Conditions.IsLocationInPlayableArea(p) or dist(p,gun)>24 then return false end
+            local x,z=p[1]-home[1],p[3]-home[3]
+            local along=(x*dx+z*dz)/length
+            local sideX,sideZ=x-dx*along,z-dz*along
+            if along<0 or along>=1 or sideX*sideX+sideZ*sideZ>144
+                or dist(home,p)>=dist(home,gun)-3 then return false end
+            local mid={(pos[1]+p[1])*0.5,0,(pos[3]+p[3])*0.5}
+            return not M28Conditions.IsTargetNearActiveNukeTarget(p,team,65)
+                and not NemesisBuilderExposed(brain,p,38,26,7) and not NemesisBuilderExposed(brain,mid,38,26,7)
+        end
+        local best=nearby(brain,u,radius,available,false)
+        if not best then return end
+        -- A spare without a safe wreck must not consume another zone's turn.
+        brain.NemesisFortReclaimAfter=now+4
+        -- One extra collector at a time, counting travel to its reserved prop.
+        for _,v in brain:GetListOfUnits(workers,false,true) do
+            local q=v[M28Orders.reftiLastOrders]
+            if M28UnitInfo.IsUnitValid(v) and v.NemesisFortReclaimTarget and not v:IsIdleState()
+                and q and q[1] and q[1][M28Orders.subrefoOrderUnitTarget]==v.NemesisFortReclaimTarget then return end
+        end
+        M28Orders.IssueTrackedReclaim(u,best,false,'NemFortReclaim',false,true)
+        local q=u[M28Orders.reftiLastOrders]
+        if not q or not q[1] or q[1][M28Orders.subrefoOrderUnitTarget]~=best then return end
+        u.NemesisFortReclaimTarget=best
+        u[refiLastReclaimTargetValue]=(best.MaxMassReclaim or 0)*(best.ReclaimLeft or 1)
+        local x,z=M28Map.GetReclaimSegmentsFromLocation(best.CachePosition)
+        TrackEngineerAction(u,refActionReclaimArea,false,1,nil,{x,z})
+        return true
+    end
+
     local function project(brain,u,team,allowFactory)
         local origin=u:GetPosition()
         if M28Conditions.IsTargetNearActiveNukeTarget(origin,team,65)
@@ -1628,7 +1689,6 @@ do
         local brain=not water and engineers and engineers[1] and engineers[1]:GetAIBrain()
         if not brain or not brain.NemesisAI or brain.M28Team~=team or now<(state.NemesisAssistCheck or 0)
             or data[M28Map.subrefbPacifistArea] or state[M28Map.subrefLZbSharedHumanBase]
-            or state[M28Map.subrefbDangerousEnemiesInThisLZ] or (state[M28Map.refiEnemyAirToGroundThreat] or 0)>0
             or M28Map.bIsCampaignMap or brain.Human or brain.M28Easy or brain.NemesisFallback then
             return allocate(data,state,team,plateau,zone,engineers,water)
         end
@@ -1638,6 +1698,17 @@ do
         local spares=state.NemesisReviewSpare
         state.NemesisReviewSpare=nil
         if type(spares)~='table' then return end
+        if (state[M28Map.refiEnemyAirToGroundThreat] or 0)>0 then return end
+        if brain.NemesisCloseFront and now>=(brain.NemesisFortReclaimAfter or 0)
+            and brain:GetCurrentUnits(M28UnitInfo.refCategoryPD*categories.TECH2)>0 then
+            for tech=1,3 do
+                for _,u in spares[tech] or {} do
+                    if eligible(u,brain,now) and protectedReclaim(brain,u,team,now) then break end
+                end
+                if now<(brain.NemesisFortReclaimAfter or 0) then break end
+            end
+        end
+        if state[M28Map.subrefbDangerousEnemiesInThisLZ] then return end
         if M28Map.bReclaimManagerActive and now >= (brain.NemesisPatchDue or 0) then
             for tech=1,3 do
                 local tried=false
