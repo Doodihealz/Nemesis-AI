@@ -111,7 +111,7 @@ print('PASS shield placement and target rotation')
 """)
 
 work = engineer[engineer.index('-- Only the allocator'):]
-block = section(work, '    local LandOwner = ', '    local function project(')
+block = section(work, '    local LandOwner = ', '    local foundations = ')
 nearby = (mod / 'lua/AI/NemesisReclaim.lua').read_text()
 setup=r'''
 local function refs(t)return setmetatable(t or {},{__index=function(_,k)return k end})end

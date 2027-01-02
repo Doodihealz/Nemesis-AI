@@ -113,7 +113,7 @@ do
             projectile.NemesisWarned[army] = true
             if M28ACU.NemesisEvacuate then M28ACU.NemesisEvacuate(brain, projectile, point, radius) end
         end
-        M28Building.NemesisReportBattery(brain, source, nuclear, commander)
+        M28Building.NemesisReportBattery(brain, source, nuclear, commander, point)
     end
 
     local avoid = KeepUnitsAwayFromNukeOrTMLTarget

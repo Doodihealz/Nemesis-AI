@@ -4,6 +4,16 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Defending the base and finishing construction in v450
+
+When visible artillery fires into the main base, Nemesis can send one healthy close-range land experimental and up to 16 T2 or T3 combat units toward the firing position. The group checks for reachable ground, enemy cover and nuclear danger. It releases its orders when the threat moves away or the defense becomes unsafe. Damaged experimentals keep their recovery orders.
+
+An available engineer can now finish an abandoned land structure before taking a new job. Nemesis checks for active builders, pending orders, upgrade work and nearby threats. It keeps the last available T1 engineer free when the zone has open mass points. A substantial project can get an immediate replacement when its builder dies or stops. Smaller projects get a grace period, and passive decay no longer counts as construction progress.
+
+In 23 paired headless siege tests against M28 AIx Rush, **35 of 115 factories survived**, up from 23 in v449. Tanks remaining increased from 253 to 263, while guns destroyed fell from 158 to 156. Across 12 fixed-position waves, both versions cleared all 105 guns. Average clearance time dropped from 66.25 to 58.25 seconds. A UEF pair failed simulation validation and was excluded.
+
+In ten paired construction tests, **nine projects finished**, up from three. One longer walk still failed. These controlled Icelands tests used staged forces and interrupted builds. They measure individual decisions and cannot establish a match win rate. After final work limits and cleanup changes, four siege and four construction cases were checked again. The installed build also repeated the artillery and single-engineer shield checks.
+
 ## Home expansion and reclaim in v449
 
 After the opening build, idle T1 engineers check nearby mass points across zone boundaries. A lone builder handles short trips near the starting base. With another builder available, Nemesis also checks the next ring. It keeps the regular expansion plan for longer routes.

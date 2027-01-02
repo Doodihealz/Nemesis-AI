@@ -1770,6 +1770,177 @@ do
         return true
     end
 
+    -- Recover a substantial abandoned foundation before optional new
+    -- work consumes the native available pool. Active tasks stay native.
+    local foundations = categories.STRUCTURE - categories.NAVAL - categories.EXPERIMENTAL
+    local function resumeWIP(brain,available,state,team,engineers,now,data)
+        -- The last builder can die between two allocation passes. Do not
+        -- let a background observation consume the new worker's turn.
+        if (not available and now < (state.NemesisWIPCheck or 0))
+            or not LandOwner(team,M28Team,M28Map,M28Overseer)
+            or state[M28Map.subrefLZbSharedHumanBase] or (data and data[M28Map.subrefbPacifistArea])
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ]
+            or (state[M28Map.refiEnemyAirToGroundThreat] or 0)>0 then return end
+        local idle={}
+        local expansion=data and data[M28Map.subrefMexUnbuiltLocations]
+        for tech=3,1,-1 do
+            for index,u in (available and available[tech]) or {} do
+                if table.getn(idle)<16 and eligible(u,brain,now)
+                    and not (tech==1 and expansion and expansion[1] and table.getn(available[1])<=1) then
+                    table.insert(idle,{unit=u,tech=tech,index=index})
+                end
+            end
+        end
+        if not idle[1] and now<(state.NemesisWIPCheck or 0) then return end
+        state.NemesisWIPCheck=now+4
+        local active,pending={},{}
+        for _,u in engineers or {} do
+            if M28UnitInfo.IsUnitValid(u) and not u:IsIdleState() and not u:IsPaused() then
+                local focus=u:GetFocusUnit()
+                if focus and (u:IsUnitState('Building') or u:IsUnitState('Repairing')) then active[focus]=u end
+                local q=u[M28Orders.reftiLastOrders]
+                local first=q and q[1]
+                if first and u[refbPrimaryBuilder] and first[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueBuild
+                    and u:GetCommandQueue()[1] then
+                    local id,point=first[M28Orders.subrefsOrderBlueprint],first[M28Orders.subreftOrderPosition]
+                    if id and point then
+                        pending[id]=pending[id] or {}
+                        table.insert(pending[id],point)
+                    end
+                end
+                if first and first[M28Orders.subrefoOrderUnitTarget] and u:GetCommandQueue()[1]
+                    and (first[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueRepair
+                        or first[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueGuard) then
+                    active[first[M28Orders.subrefoOrderUnitTarget]]=u
+                end
+            end
+        end
+        local dist=M28Utilities.GetDistanceBetweenPositions
+        local best,worker,score,nearest
+        local paths=0
+        local allied=state[M28Map.subreftoLZOrWZAlliedUnits] or {}
+        local count=table.getn(allied)
+        local start=state.NemesisWIPIndex or 0
+        local candidates=0
+        for offset=1,math.min(count,256) do
+            local index=math.mod(start+offset-1,count)+1
+            state.NemesisWIPIndex=index
+            local t=allied[index]
+            if t and t.NemesisWIP and M28UnitInfo.IsUnitValid(t) and t:GetFractionComplete()>=1 then
+                t.NemesisWIP=nil
+            end
+            if M28UnitInfo.IsUnitValid(t) and t:GetAIBrain()==brain
+                and EntityCategoryContains(foundations,t.UnitId) and t:GetFractionComplete()<1
+                and not t[refbDontIncludeAsPartCompleteBuildingForConstruction]
+                and not t[M28Building.refoGameEnderBeingShielded] and not t:IsPaused()
+                and not t:IsUnitState('BeingUpgraded') and not t:IsUnitState('Upgrading')
+                and not t:IsUnitState('Reclaiming') then
+                candidates=candidates+1
+                local fraction=t:GetFractionComplete()
+                local seen=t.NemesisWIP
+                local former=seen and seen.builder
+                local interrupted=former and (not M28UnitInfo.IsUnitValid(former) or former:IsIdleState())
+                -- Decay is abandonment, not productive progress.
+                if not seen or fraction>seen.fraction+0.00001 then
+                    seen={fraction=fraction,since=now,working=seen and true or nil}
+                    t.NemesisWIP=seen
+                end
+                seen.fraction=fraction
+                if interrupted then seen.builder=nil end
+                local busy,stale=active[t],false
+                for _,point in pending[t.UnitId] or {} do
+                    if dist(point,t:GetPosition())<=2 then busy=true break end
+                end
+                local function inspect(u)
+                    if not M28UnitInfo.IsUnitValid(u) then return end
+                    stale=true
+                    if u:IsIdleState() or u:IsPaused() then return end
+                    if u:GetFocusUnit()==t and (u:IsUnitState('Building') or u:IsUnitState('Repairing')) then busy=true end
+                    local q=u[M28Orders.reftiLastOrders]
+                    local first=q and q[1]
+                    if first and first[M28Orders.subrefoOrderUnitTarget]==t and u:GetCommandQueue()[1]
+                        and (first[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueRepair
+                            or first[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueGuard) then busy=true end
+                end
+                for _,u in t:GetGuards() or {} do inspect(u) end
+                for _,u in t.Repairers or {} do inspect(u) end
+                if busy then
+                    seen.since=now
+                    seen.builder=active[t]
+                end
+                local mature=now-seen.since>=12 or (fraction>=0.2 and (interrupted or (not stale and not seen.working)))
+                if busy then seen.working=true end
+                if not busy and mature and idle[1] and now>=(brain.NemesisWIPAfter or 0)
+                    and brain:GetEconomyStored('MASS')>=5 and brain:GetEconomyStored('ENERGY')>=100 then
+                    local point=t:GetPosition()
+                    if M28Conditions.IsLocationInPlayableArea(point)
+                        and not M28Conditions.IsTargetNearActiveNukeTarget(point,team,65)
+                        and not NemesisBuilderExposed(brain,point,40,22,4) then
+                        for _,entry in idle do
+                            local u=entry.unit
+                            local origin=u:GetPosition()
+                            local distance=dist(origin,point)
+                            local reachable=distance<=math.max(0,(BuildReach(u,t.UnitId) or 0)-0.5)
+                            if not reachable and distance<=22 and paths<4 then
+                                paths=paths+1
+                                local path,nodes,length
+                                if u:CanPathTo(point) then
+                                    path,nodes,length=NavUtils.PathTo(M28UnitInfo.GetUnitPathingType(u),origin,point)
+                                end
+                                reachable=path and length and length<=30 and table.getn(path)<=8
+                                if reachable then
+                                    for _,p in path do
+                                        local area,route=M28Map.GetLandOrWaterZoneData(p,true,team)
+                                        if route~=state or not M28Conditions.IsLocationInPlayableArea(p)
+                                            or M28Conditions.IsTargetNearActiveNukeTarget(p,team,65)
+                                            or NemesisBuilderExposed(brain,p,40,22,4) then reachable=false break end
+                                    end
+                                end
+                            end
+                            if reachable
+                                and not NemesisBuilderExposed(brain,origin,40,22,4)
+                                and not M28Conditions.IsTargetNearActiveNukeTarget(origin,team,65)
+                                and (not score or fraction>score or (fraction==score and distance<nearest)) then
+                                best,worker,score,nearest=t,entry,fraction,distance
+                            end
+                        end
+                    end
+                end
+                if candidates>=24 then break end
+            end
+        end
+        if not best then return end
+        -- A rejected command leaves the worker available. An accepted
+        -- repair is a real assignment and survives optional spare duties.
+        brain.NemesisWIPAfter=now+8
+        local u=worker.unit
+        M28Orders.IssueTrackedRepair(u,best,false,'NemWIP',false)
+        local q=u[M28Orders.reftiLastOrders]
+        local first=q and q[1]
+        if first and first[M28Orders.subrefiOrderType]==M28Orders.refiOrderIssueRepair
+            and first[M28Orders.subrefoOrderUnitTarget]==best and u:GetCommandQueue()[1] then
+            best.NemesisWIP.since=now
+            best.NemesisWIP.working=true
+            TrackEngineerAction(u,refActionRepairUnit,false,2)
+            return worker
+        end
+    end
+
+    local availableEngineers=FilterToAvailableEngineersByTech
+    FilterToAvailableEngineersByTech=function(engineers,core,data,state,team,plateau,zone,water)
+        local available,assigned=availableEngineers(engineers,core,data,state,team,plateau,zone,water)
+        local brain=not water and engineers and engineers[1] and engineers[1]:GetAIBrain()
+        if brain and brain.NemesisAI and brain.M28Team==team and not brain.Human
+            and not brain.M28Easy and not brain.NemesisFallback then
+            local selected=resumeWIP(brain,available,state,team,engineers,GetGameTimeSeconds(),data)
+            if selected then
+                table.insert(assigned,table.remove(available[selected.tech],selected.index))
+                if not available[1][1] and not available[2][1] and not available[3][1] then available=nil end
+            end
+        end
+        return available,assigned
+    end
+
     local function project(brain,u,team,allowFactory)
         local origin=u:GetPosition()
         if M28Conditions.IsTargetNearActiveNukeTarget(origin,team,65)

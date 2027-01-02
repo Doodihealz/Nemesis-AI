@@ -231,7 +231,7 @@ do
 
     -- A splash or a Scathis barrage can report dozens of hits in one tick.
     -- Wake completed fixed guns only when the leading source changes.
-    function NemesisReportBattery(brain, source, nuclear, commander)
+    function NemesisReportBattery(brain, source, nuclear, commander, impact)
         if not brain.NemesisAI or brain.M28IsDefeated or not Strategy.BatteryContact(brain, source)
             or not Strategy.LandOwner(brain.M28Team, M28Team, M28Map, M28Overseer) then return end
         local now = GetGameTimeSeconds()
@@ -258,6 +258,17 @@ do
         if commander then record.critical = now + 24 end
         record.time, record.expires = now, now + (nuclear and 150 or priority == 3 and 55 or 25)
         record.blip=source:GetBlip(brain:GetArmyIndex())
+        -- An incoming round near home is a reason to look for a reachable
+        -- gun. A distant artillery duel or a nuclear alert is not.
+        if impact and not nuclear then
+            local home=M28Map.GetPlayerStartPosition(brain,false)
+            if home and M28Utilities.GetDistanceBetweenPositions(home,impact)<=65
+                and M28Utilities.GetDistanceBetweenPositions(home,source:GetPosition())<=140 then
+                record.firedFrom=source:GetPosition()
+                record.homeUntil=now+22
+                brain.NemesisHomeFireUntil=record.homeUntil
+            end
+        end
         if EntityCategoryContains(categories.STRUCTURE,source.UnitId) and not M28UnitInfo.IsUnitUnderwater(source) then
             local pos=source:GetPosition()
             record.point={pos[1],pos[2],pos[3]}

@@ -501,6 +501,7 @@ for layout,ai in (('standalone',root/'lua/AI'),('mixed',root/'hook/mods/m28-vari
     assist=block(ai/'M28Engineer.lua','local function eligible(u,brain,now)')
     check(layout+' spare workers', """
 tick=1200
+categories.NAVAL=0
 categories.COMMAND=0 categories.SUBCOMMANDER=0 categories.EXPERIMENTAL=0 categories.POD=0
 categories.ENGINEER=20 categories.SCOUT=10 categories.HYDROCARBON=50
 M28UnitInfo.refCategoryAirFactory=5 M28UnitInfo.refCategoryMex=6 M28UnitInfo.refCategoryPower=7

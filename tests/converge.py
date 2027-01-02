@@ -141,6 +141,7 @@ local control=function()error('unexpected legacy controller')end
 local LandOwner=function()return brain end
 local NemesisScreenRecovery=function(units)return units end
 local NemesisScreenBattery=function(state,team,units)return units end
+local NemesisScreenRelief=function(team,units)return units end
 local sendBatteryHunters=function(team,units)return units end
 local shellFactory=function(team,units)return units end
 local function screenMex(state,team,units,t)

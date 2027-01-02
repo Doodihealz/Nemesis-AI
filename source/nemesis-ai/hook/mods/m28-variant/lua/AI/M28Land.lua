@@ -1,6 +1,7 @@
 -- @NEMESIS PART ZoneCombat
 -- @NEMESIS PART Recovery
 -- @NEMESIS PART Battery
+-- @NEMESIS PART Relief
 
 
 -- Synchronize an immediate finishing shot. Units already outside actual
@@ -2309,6 +2310,8 @@ do
         units=NemesisScreenRecovery(units)
         if not units[1] then return end
         units=NemesisScreenBattery(state,team,units,now)
+        if not units[1] then return end
+        units=NemesisScreenRelief(team,units,now)
         if not units[1] then return end
         units=sendBatteryHunters(team,units,now)
         units=shellFactory(team,units,now)

@@ -391,7 +391,8 @@ do
                 unit.NemesisShellUntil = GetGameTimeSeconds()+12
                 unit.NemesisShellPoint, unit.NemesisShellRadius = unit:GetPosition(), 5
             end
-            M28Building.NemesisReportBattery(brain, source, kind == 'nuclear', commander)
+            M28Building.NemesisReportBattery(brain, source, kind == 'nuclear', commander,
+                (commander or EntityCategoryContains(categories.STRUCTURE,unit.UnitId)) and unit:GetPosition())
         end
     end
     local shieldHit = OnShieldBubbleDamaged
