@@ -4,6 +4,25 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Expansion defense in v455
+
+After five minutes, a free T1 engineer can build one point defense near a completed land extractor more than 75 map units from home. Nemesis prioritizes upgraded extractors and clusters. An isolated T1 needs at least 800 stored mass and 75% full mass storage. The local zone must be safe and fully claimed, with no unfinished extractor. Nemesis checks the build cost and reserves, avoids existing or queued protection, and leaves the four storage positions open. The army can start one of these optional guns per minute.
+
+A T1 gun costs 250 mass and 2,000 energy, compared with 36 mass for a T1 extractor. A lone T1 engineer needs about 50 seconds to finish the gun at full power. Twelve controlled Painted Desert simulations rotated zero, one and two prebuilt guns across all four factions. After 60 seconds, one gun held all 16 engineer-only raids and all 24 light tank or mixed raids. Two guns gave the same results. Bare extractors fell in all 40. Artillery destroyed the extractor in all eight tests for each layout.
+
+| Actual construction costs, paired tests | v454 | v455 |
+|---|---:|---:|
+| Sites held after 90 seconds against scripted engineers | 119/134 | 122/134 |
+| Sites held with a Mantis escort | 102/177 | 99/177 |
+| Completed extractors at 11:30 against M28 AIx Rush | 147 | 151 |
+| Mass reclaimed | 168,091 | 168,654 |
+| Mass lost | 23,881 | 19,341 |
+| Enemy mass destroyed | 15,969 | 14,943 |
+
+The scripted waves at 11:20 hit many Painted Desert sites at once. Three engineer-only pairs and four escorted pairs passed validation. Sites in the same game share resources and mobile defenders. The results include rebuilds. Among sites that gained a completed gun, total time held went from 1,139 to 1,245 seconds across both attacks. Across the whole map, the small gain against lone engineers was offset by losses against escorts.
+
+The M28 rows sum five separate paired openings across Painted Desert and Icelands. Ten of 14 optional gun orders had a completed gun at cutoff. Three openings ended with more extractors, one tied and UEF finished one behind. Four other opening pairs failed land-zone or blueprint checks. Three additional scripted engineer pairs failed mass-overflow checks. These short tests measure local defense and opening costs. They do not establish a win rate.
+
 ## Outpost assistance in v454
 
 At a small, fully claimed outpost, two engineers can have no local jobs even while their factory is building aircraft. Nemesis now checks spare T1 engineers after ordinary assignments and reclaim. It offers the longest waiting eligible worker a short assist after 30 seconds of repeated idle observations. This requires at least two spare workers within 48 map units of the factory, including one within 16. The selected worker must be within 32 units, have a clear path and be able to help without exhausting reserves.

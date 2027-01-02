@@ -2118,6 +2118,126 @@ do
         end
     end
 
+    -- A T1 gun costs almost seven T1 extractors. Cover upgraded sites or
+    -- clusters first. Only spend a large surplus on an isolated T1.
+    local function guardMex(brain,team,plateau,zone,data,state,spares,now)
+        if not spares[1] or not spares[1][1] or now < 300 or now < (brain.NemesisMexGuardAfter or 0)
+            or now < (state.NemesisGunCheck or 0) or brain.NemesisPersonality ~= 'nemesisai'
+            or state[M28Map.subrefLZbSharedHumanBase] or data[M28Map.subrefbPacifistArea]
+            or state[M28Map.subrefbDangerousEnemiesInThisLZ] or (state[M28Map.refiEnemyAirToGroundThreat] or 0)>0
+            or not M28Utilities.IsTableEmpty(data[M28Map.subrefHydroUnbuiltLocations])
+            or not M28Utilities.IsTableEmpty(state[M28Map.subreftoPartBuiltMexes])
+            or state[M28Map.subrefLZbCoreBase] or brain[M28Overseer.refbCloseToUnitCap]
+            or not M28Utilities.IsTableEmpty(data[M28Map.subrefMexUnbuiltLocations])
+            or (state[M28Map.subrefLZThreatEnemyMobileIndirectTotal] or 0) > 0
+            or (state[M28Map.subrefLZThreatEnemyStructureIndirect] or 0) > 0
+            or (state[M28Map.subrefThreatEnemyDFStructures] or 0) > 0 then return end
+        state.NemesisGunCheck = now+8
+        local mass = brain:GetEconomyStored('MASS')
+        local energy = brain:GetEconomyStored('ENERGY')
+        if mass < 350 or energy < 2500 or LandOwner(team,M28Team,M28Map,M28Overseer) ~= brain then return end
+        local distance = M28Utilities.GetDistanceBetweenPositions
+        local home = M28Map.GetPlayerStartPosition(brain)
+        local function safe(p)
+            return not NemesisBuilderExposed(brain,p,64,28,8)
+                and not M28Conditions.IsTargetNearActiveNukeTarget(p,team,65)
+        end
+        local function covered(p)
+            if brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryPD,p,21,'Ally')[1] then return true end
+            for _,q in state[M28Map.subrefQueuedBuildings] or {} do
+                local id,site = q[M28Map.subrefBuildingID],q[M28Map.subrefBuildingLocation]
+                if id and site and EntityCategoryContains(M28UnitInfo.refCategoryPD,id)
+                    and distance(p,site)<=21 then return true end
+            end
+        end
+        local function owned(m)
+            return M28UnitInfo.IsUnitValid(m) and m:GetAIBrain()==brain and m:GetFractionComplete()==1
+        end
+        local function choose(worker)
+            local pos = worker:GetPosition()
+            local best,score
+            for _,m in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex,pos,30,'Ally') do
+                if owned(m) then
+                    local p = m:GetPosition()
+                    local pl,z = M28Map.GetPlateauAndLandZoneReferenceFromPosition(p)
+                    if pl==plateau and z==zone and distance(home,p)>75 and not covered(p) then
+                        local value = EntityCategoryContains(categories.TECH1,m.UnitId) and 1 or 3
+                        for _,other in brain:GetUnitsAroundPoint(M28UnitInfo.refCategoryMex,p,14,'Ally') do
+                            if other~=m and owned(other) then value=value+1 end
+                        end
+                        local rank = value*40-distance(pos,p)
+                        if (value>=2 or (mass>=800 and brain:GetEconomyStoredRatio('MASS')>=0.75))
+                            and (not score or rank>score) and safe(p) then best,score=p,rank end
+                    end
+                end
+            end
+            return best
+        end
+        local function build(worker,p)
+            local id=M28Factory.GetBlueprintThatCanBuildOfCategory(brain,M28UnitInfo.refCategoryPD*categories.TECH1,worker)
+            if not id or not worker:CanBuild(id) or M28UnitInfo.IsUnitRestricted(id,brain:GetArmyIndex()) then return end
+            local bp=__blueprints[id]
+            local cost=bp and bp.Economy
+            if not cost or not cost.BuildCostMass or not cost.BuildCostEnergy
+                or mass<cost.BuildCostMass+100 or energy<cost.BuildCostEnergy+500
+                or not import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').CanFundOptionalBuild(brain,worker,id,10,100,500) then return end
+            local pos=worker:GetPosition()
+            if not safe(pos) or not safe({(pos[1]+p[1])*0.5,0,(pos[3]+p[3])*0.5}) then return end
+            -- Leave all four storage pads open. Check the line of fire back to the extractor.
+            local best,travel
+            for _,offset in {{5,0},{-5,0},{0,5},{0,-5},{4,4},{-4,4},{4,-4},{-4,-4}} do
+                local x,z=p[1]+offset[1],p[3]+offset[2]
+                local site={x,GetTerrainHeight(x,z),z}
+                local d=distance(site,pos)
+                if (not travel or d<travel) and M28Conditions.IsLocationInPlayableArea(site)
+                    and site[2]>=GetSurfaceHeight(x,z) and brain:CanBuildStructureAt(id,site)
+                    and CanBuildAtLocation(brain,id,site,plateau,zone,nil,false,true,true,true,false)
+                    and not brain:CheckBlockingTerrain(site,p,'None') and worker:CanPathTo(site)
+                    and safe(site) then best,travel=site,d end
+            end
+            if not best then return end
+            M28Orders.IssueTrackedBuild(worker,best,id,false,'NemMexGuard',false)
+            local q=worker[M28Orders.reftiLastOrders]
+            local order=q and q[worker[M28Orders.refiOrderCount]]
+            if not order or order[M28Orders.subrefiOrderType]~=M28Orders.refiOrderIssueBuild
+                or order[M28Orders.subrefsOrderBlueprint]~=id
+                or distance(best,order[M28Orders.subreftOrderPosition])>0.5 then return end
+            TrackEngineerAction(worker,refActionBuildEmergencyPD,true,1)
+            brain.NemesisMexGuardAfter=now+60
+            return true
+        end
+        local budget=2
+        for index,worker in spares[1] do
+            if eligible(worker,brain,now) and EntityCategoryContains(categories.TECH1,worker.UnitId)
+                and M28Utilities.IsTableEmpty(worker[reftQueuedBuildings]) then
+                local p=choose(worker)
+                if p and build(worker,p) then return index end
+                budget=budget-1
+                if budget==0 then break end
+            end
+        end
+    end
+
+    -- Reserve a free worker before the minor-zone planner transfers it
+    -- elsewhere. The normal filter retains construction and recovery jobs.
+    local availableWorkers = FilterToAvailableEngineersByTech
+    FilterToAvailableEngineersByTech = function(engineers,core,data,state,team,plateau,zone,water)
+        local available,assigned = availableWorkers(engineers,core,data,state,team,plateau,zone,water)
+        local first = not core and not water and available and available[1] and available[1][1]
+        if first then
+            local brain = first:GetAIBrain()
+            if brain.NemesisAI and brain.M28Team==team and not brain.NemesisFallback and not brain.Human
+                and not brain.M28Easy and not M28Map.bIsCampaignMap then
+                local index = guardMex(brain,team,plateau,zone,data,state,available,GetGameTimeSeconds())
+                if index then
+                    table.insert(assigned,table.remove(available[1],index))
+                    if not available[1][1] and not available[2][1] and not available[3][1] then return nil,assigned end
+                end
+            end
+        end
+        return available,assigned
+    end
+
     local report=UpdateSpareEngineerNumber
     UpdateSpareEngineerNumber=function(state,spares)
         report(state,spares)
