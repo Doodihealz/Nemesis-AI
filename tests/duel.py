@@ -1390,6 +1390,7 @@ for layout,ai in (('standalone',root/'lua/AI'),('mixed',root/'hook/mods/m28-vari
     policy = commander[at:commander.index('    local snipe = IsTargetSuitableSnipeTarget',at)]
     at = commander.index('    local function seen(unit, army)')
     visibility = commander[at:commander.index('    local function anchor(',at)]
+    retry = commander[commander.index('    local function holdCancelledTech3('):commander.index('    -- Check the actual slot.')]
     check(layout+' distant gun economy', r"""
 local M28Orders={bDontConsiderCombinedArmy=true,NemesisHoldTech3=function() return brain.holdT3 end}
 local M28Utilities={GetDistanceBetweenPositions=function(a,b)
@@ -1430,7 +1431,7 @@ function GetACUUpgradeWanted(u,tele,data,team,plateau,ignoreEco)
     calls=calls+1
     return candidate,cheap
 end
-""" + visibility + policy + r"""
+""" + visibility + retry + policy + r"""
 local function choose(withoutState)
     local before=calls
     local context=state

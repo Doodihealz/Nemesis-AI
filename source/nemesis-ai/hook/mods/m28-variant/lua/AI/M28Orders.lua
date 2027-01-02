@@ -195,6 +195,18 @@ do
     end
     local enhance=IssueTrackedEnhancement
     IssueTrackedEnhancement=function(unit,id,queue,reason)
+        -- A script command can disappear from the queue while the ACU
+        -- still enhances. A second immediate order would clear that work.
+        local retry = unit and unit.NemesisT3Retry
+        if retry and not unit.Dead and (bDontConsiderCombinedArmy or unit.M28Active) then
+            local brain = unit:GetAIBrain()
+            if brain == retry.owner and brain.NemesisAI and not brain.Human and not brain.M28Easy
+                and not brain.NemesisFallback and not M28Map.bIsCampaignMap then
+                if id == 'T3Engineering' and GetGameTimeSeconds() < (retry.retryUntil or 0) then return end
+                if not queue and retry.started and unit:IsUnitState('Enhancing')
+                    and unit[M28UnitInfo.refsLastEnhancementStarted] == 'T3Engineering' then return end
+            end
+        end
         if id~='T3Engineering' or not NemesisHoldTech3(unit,id) then return enhance(unit,id,queue,reason) end
     end
 end

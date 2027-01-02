@@ -4,6 +4,12 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Commander upgrade retries in v452
+
+After an interrupted T3 engineering upgrade, Nemesis gives the commander 60 seconds to recover. Another interruption within five minutes extends the wait to 120 seconds. The timer starts after two seconds of confirmed interruption. A queued order, an economy pause or a completed upgrade does not start the timer.
+
+The ordinary commander planner and the engineering role share this check. A competing immediate enhancement cannot clear an active T3 upgrade just because the command queue briefly appears empty. Emergency movement and cancellation remain available. This applies to Nemesis skirmish commanders.
+
 ## Engineer routing in v451
 
 Nemesis checks the destination and active movement order before treating another engineer as incoming. For routine transfers to outposts, it avoids sending a worker straight back to the zone it left for 90 seconds after dispatch. The worker remains available for local jobs. Specific extractor requests, specialist work, core bases and evacuations bypass that restriction. When five or more T1 workers are available, routine dispatches request up to 10 build power at a time.

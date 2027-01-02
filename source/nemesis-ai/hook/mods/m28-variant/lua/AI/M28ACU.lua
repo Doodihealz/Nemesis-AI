@@ -1201,6 +1201,50 @@ do
         return true
     end
 
+    -- A dodge can replace an enhancement without the native cancellation
+    -- timestamp. Observe actual T3 work, then require two quiet seconds
+    -- without it before backing off. Pauses and completion are not failures.
+    local function holdCancelledTech3(acu, id)
+        if not acu or acu.Dead then return false end
+        local brain = acu:GetAIBrain()
+        if not brain.NemesisAI or brain.Human or brain.M28Easy or brain.NemesisFallback
+            or M28Map.bIsCampaignMap or not (M28Orders.bDontConsiderCombinedArmy or acu.M28Active)
+            or not EntityCategoryContains(categories.COMMAND, acu.UnitId) then
+            acu.NemesisT3Retry = nil
+            return false
+        end
+        local now = GetGameTimeSeconds()
+        local history = acu.NemesisT3Retry
+        if history and history.owner ~= brain then history = nil acu.NemesisT3Retry = nil end
+        if acu:HasEnhancement('T3Engineering') then acu.NemesisT3Retry = nil return false end
+        local started = acu[M28UnitInfo.refsLastEnhancementStarted]
+        local cancelled = acu[M28UnitInfo.refiTimeLastCanceledUpgrade]
+        local active = acu:IsUnitState('Upgrading') or acu:IsUnitState('Enhancing')
+        if active and started == 'T3Engineering' then
+            history = history or {owner=brain}
+            history.started, history.missing, history.stamp = true, nil, cancelled
+            acu.NemesisT3Retry = history
+        elseif history and history.started and not acu:IsPaused() then
+            local orders = acu[M28Orders.reftiLastOrders]
+            local first = orders and orders[1]
+            -- A still-queued script can briefly lose its engine state.
+            local replaced = not first or first[M28Orders.subrefiOrderType] ~= M28Orders.refiOrderEnhancement
+                or first[M28Orders.subrefsOrderBlueprint] ~= 'T3Engineering'
+            if replaced or not acu:GetCommandQueue()[1] or (cancelled and cancelled ~= history.stamp) then
+                history.missing = history.missing or now
+                if now - history.missing >= 2 then
+                    local repeated = history.lastCancel and now - history.lastCancel < 300
+                    history.retryUntil = now + (repeated and 120 or 60)
+                    history.lastCancel, history.started, history.missing = now, false, nil
+                end
+            else history.missing = nil end
+        elseif history then
+            history.missing = nil
+        end
+        return id == 'T3Engineering' and history
+            and (history.started or now < (history.retryUntil or 0)) or false
+    end
+
     -- Check the actual slot. Installing a conflicting enhancement through
     -- the normal order helper would first dismantle the existing one.
     local function upgrade(brain, acu, now)
@@ -1220,7 +1264,8 @@ do
         if not advanced and ready('AdvancedEngineering') then id = 'AdvancedEngineering'
         elseif acu.UnitId == 'uel0001' and ready('LeftPod') then id = 'LeftPod'
         elseif acu.UnitId == 'uel0001' and ready('RightPod') then id = 'RightPod'
-        elseif advanced and ready('T3Engineering') and not M28Orders.NemesisHoldTech3(acu,'T3Engineering') then id = 'T3Engineering' end
+        elseif advanced and ready('T3Engineering') and not M28Orders.NemesisHoldTech3(acu,'T3Engineering')
+            and not holdCancelledTech3(acu,'T3Engineering') then id = 'T3Engineering' end
         if not id or not M28Conditions.SafeToUpgradeUnit(acu) then return false end
         local e = enhancements[id]
         local rate = acu:GetBuildRate() / e.BuildTime
@@ -1354,7 +1399,8 @@ do
     GetACUUpgradeWanted = function(acu, ...)
         if acu.NemesisEngineering then return nil, false end
         local id,ignore=wanted(acu,unpack(arg))
-        if id=='T3Engineering' and M28Orders.NemesisHoldTech3(acu,id) then return nil,false end
+        if id=='T3Engineering' and (M28Orders.NemesisHoldTech3(acu,id)
+            or holdCancelledTech3(acu,id)) then return nil,false end
         if id and not ignore and deferDistantGun(acu,id,arg[3]) then return nil,false end
         return id,ignore
     end
@@ -2477,6 +2523,7 @@ do
     local production = GetACUOrder
     GetACUOrder = function(brain, acu)
         local now = GetGameTimeSeconds()
+        holdCancelledTech3(acu)
         if brain.NemesisCloseFront and brain.NemesisAI and not brain.Human and not brain.M28Easy and now > 75 and now < 600 and now >= (brain.NemesisProductionCheck or 0) then
             -- A second foundation can exist before it can actually produce.
             -- Resume the first line as soon as its current item is funded.
