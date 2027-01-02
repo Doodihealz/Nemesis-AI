@@ -4,6 +4,25 @@ A skirmish opponent for Supreme Commander: Forged Alliance with FA Remastered. N
 
 [Install Nemesis](#install) · [Delegate your army](#delegate-your-units) · [Build and test](#build-and-test)
 
+## Engineer routing in v451
+
+Nemesis checks the destination and active movement order before treating another engineer as incoming. For routine transfers to outposts, it avoids sending a worker straight back to the zone it left for 90 seconds after dispatch. The worker remains available for local jobs. Specific extractor requests, specialist work, core bases and evacuations bypass that restriction. When five or more T1 workers are available, routine dispatches request up to 10 build power at a time.
+
+In **14 paired Painted Desert tests** against M28 AIx Rush, UEF crews started near nine northeastern mass sites. These tests staged 10 to 70 engineers to reproduce congestion. Counts below cover those crews except for the army-wide extractor count.
+
+| Across the 14 scenarios | v450 | v451 |
+|---|---:|---:|
+| Same-zone transfer orders | 257 | 0 |
+| Orders back to the previous origin within 110 seconds | 80 | 18 |
+| Idle engineer-seconds | 1,271 | 1,189 |
+| Working engineer-seconds | 16,971 | 17,036 |
+| Engineer-seconds on transfer orders | 61,387 | 62,166 |
+| Army extractors at cutoff, summed across scenarios | 168 | 173 |
+
+Fewer reversals still left a 1.3% increase in time on transfer orders. The eight cases that measured reclaim recorded 1,066 mass versus 1,134 in v450. These tests informed the tuning.
+
+Four paired ten-minute openings against M28 AIx Rush used ordinary starts on Painted Desert and Icelands, one per Nemesis faction. Across the four games, orders back to the previous zone fell from 76 to 17. Extractors at ten minutes totaled 96 versus 95, and reclaimed mass rose from 69,962 to 71,435. Seraphim gained three extractors. Aeon lost two. Neither UEF nor Cybran changed its count. This small sample cannot establish a win rate.
+
 ## Defending the base and finishing construction in v450
 
 When visible artillery fires into the main base, Nemesis can send one healthy close-range land experimental and up to 16 T2 or T3 combat units toward the firing position. The group checks for reachable ground, enemy cover and nuclear danger. It releases its orders when the threat moves away or the defense becomes unsafe. Damaged experimentals keep their recovery orders.

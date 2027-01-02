@@ -420,18 +420,66 @@ do
             and M28Utilities.IsTableEmpty(EntityCategoryFilterDown(M28UnitInfo.refCategoryPD,
                 state[M28Map.subreftoLZOrWZAlliedUnits] or {}))
     end
-    local function Counterflow(state, team, plateau, target)
+    -- Incoming records can outlive a reassignment. Check the actual trip
+    -- and its current order before blocking a move in the other direction.
+    local function Counterflow(state, team, plateau, zone, target)
         local incoming = state[M28Map.subrefTEngineersTravelingHere]
         if not incoming then return false end
         for _, u in incoming do
-            if not u.Dead and u[refiAssignedAction] == refActionMoveToLandZone and not u:IsUnitState('Attached') then
+            if M28UnitInfo.IsUnitValid(u) and not u:IsUnitState('Attached') then
                 local refs = u[M28UnitInfo.reftAssignedPlateauAndLandZoneByTeam]
                 local from = refs and refs[team]
-                if from and from[1] == plateau and from[2] == target then return true end
+                local to = u[M28Land.reftiPlateauAndLZToMoveTo]
+                local action = u[refiAssignedAction]
+                local q = u[M28Orders.reftiLastOrders]
+                local order = q and q[1] and q[1][M28Orders.subrefiOrderType]
+                if from and from[1] == plateau and from[2] == target and to and to[1] == plateau and to[2] == zone
+                    and ((action == refActionMoveToLandZone and order == M28Orders.refiOrderIssueMove)
+                    or (action == refActionAttackMoveToLandZone and order == M28Orders.refiOrderIssueAggressiveMove))
+                    and not u:IsIdleState() then return true end
             end
         end
         return false
     end
+
+    -- Keep a worker out of the return trip only. Restore the original pool
+    -- before the next request so local builds, reclaim and repairs can use it.
+    local function transfer(action, tech, bp, extra, skipDemand, additive, priority,
+            data, state, team, plateau, zone, available, assigned, water, faction, noAssist, spare)
+        local now = GetGameTimeSeconds()
+        local held, ready
+        for level = tech, 3 do
+            local pool = available[level]
+            for i = (pool and table.getn(pool) or 0), 1, -1 do
+                local last = pool[i].NemesisTrip
+                if last and last.plateau == plateau and last.from == extra and now < last.expires then
+                    held = held or {}
+                    table.insert(held, {pool, i, table.remove(pool, i)})
+                else
+                    ready = true
+                end
+            end
+        end
+        if ready then
+            local before = table.getn(assigned)
+            assign(action, tech, bp, extra, skipDemand, additive, priority,
+                data, state, team, plateau, zone, available, assigned, water, faction, noAssist, spare)
+            for i = before + 1, table.getn(assigned) do
+                local u = assigned[i]
+                local to = u[M28Land.reftiPlateauAndLZToMoveTo]
+                if u[refiAssignedAction] == action and to and to[1] == plateau and to[2] == extra then
+                    u.NemesisTrip = {plateau = plateau, from = zone, expires = now + 90}
+                end
+            end
+        end
+        if held then
+            for i = table.getn(held), 1, -1 do
+                local pool, index, u = held[i][1], held[i][2], held[i][3]
+                table.insert(pool, math.min(index, table.getn(pool) + 1), u)
+            end
+        end
+    end
+
     local online = import('/mods/nemesis-ai/lua/AI/NemesisStrategy.lua').ParagonOnline
     -- At 140 build power this costs about 105 mass and 5605 energy per
     -- second. M28 income figures are per tick. Keep production running.
@@ -1435,16 +1483,6 @@ do
                 skipDemand = true
             end
         end
-        if not water and skipDemand and type(extra) == 'number' and not faction
-            and (action == refActionMoveToLandZone or action == refActionAttackMoveToLandZone)
-            and LandOwner(team, M28Team, M28Map, M28Overseer) then
-            local target = M28Map.tAllPlateaus[plateau][M28Map.subrefPlateauLandZones][extra]
-            local dest = target and target[M28Map.subrefLZTeamData][team]
-            if dest and not dest[M28Map.subrefLZbCoreBase] and not state[M28Map.subrefbDangerousEnemiesInThisLZ] then
-                if dest[M28Map.subrefbDangerousEnemiesInThisLZ] then return end
-                if action == refActionMoveToLandZone and tech == 1 and Counterflow(state, team, plateau, extra) then return end
-            end
-        end
         if not water and available and state[M28Map.subrefLZbCoreBase] and available[3] and available[3][1]
             and not state[M28Map.subrefbDangerousEnemiesInThisLZ] and not state[M28Map.subrefbLZWantsDFSupport]
             and action ~= refActionBuildEmergencyPD and action ~= refActionBuildAA and action ~= refActionBuildPower
@@ -1514,6 +1552,43 @@ do
                 need[1] = need[1] - prior
             end
             return
+        end
+        if not water and skipDemand and type(extra) == 'number' and not faction
+            and (action == refActionMoveToLandZone or action == refActionAttackMoveToLandZone)
+            and not state[M28Map.subrefbDangerousEnemiesInThisLZ]
+            and LandOwner(team, M28Team, M28Map, M28Overseer) then
+            if extra == zone then return end
+            local target = M28Map.tAllPlateaus[plateau][M28Map.subrefPlateauLandZones][extra]
+            local dest = target and target[M28Map.subrefLZTeamData][team]
+            if dest then
+                local core = dest[M28Map.subrefLZbCoreBase]
+                if dest[M28Map.subrefbDangerousEnemiesInThisLZ] then
+                    if not core then return end
+                elseif available and assigned and tech and tech >= 1 and tech <= 3 then
+                    -- Combined requests include zero-demand tiers. Match only
+                    -- the first positive tier and leave the rest outstanding.
+                    local demand = dest[M28Map.subrefTBuildPowerByTechWanted]
+                    if demand and action == refActionMoveToLandZone and additive and bp then
+                        for tier = tech, 3 do
+                            if (demand[tier] or 0) > 0 then
+                                tech = tier
+                                bp = math.min(bp, demand[tier])
+                                break
+                            end
+                        end
+                    end
+                    local wanted = dest[M28Map.subreftiBPWantedByAction]
+                    local mex = wanted and wanted[refActionBuildMex] or 0
+                    if tech == 1 and not core and mex <= 0 then
+                        if Counterflow(state, team, plateau, zone, extra) then return end
+                        -- A crowded outpost can feed several requests. Send
+                        -- up to two standard T1 builders per routine batch.
+                        if bp and bp > 10 and available[1] and available[1][5] then bp = 10 end
+                        return transfer(action, tech, bp, extra, skipDemand, additive, priority,
+                            data, state, team, plateau, zone, available, assigned, water, faction, noAssist, spare)
+                    end
+                end
+            end
         end
         return assign(action, tech, bp, extra, skipDemand, additive, priority,
             data, state, team, plateau, zone, available, assigned, water, faction, noAssist, spare)
